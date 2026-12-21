@@ -70,7 +70,7 @@ This repository includes both native target projects alongside the web app:
 ### Steps
 1. At the repository root, install dependencies:
    ```bash
-   npm ci
+   npm install
    ```
    *(Optional: create `.env` with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` if you want them baked into the bundle; users can also configure Supabase directly in Settings.)*
 2. Build the Windows desktop executables:
