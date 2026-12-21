@@ -1,0 +1,61 @@
+export type SyncTopic = 'finance' | 'preferences';
+
+const CHANNEL_NAME = 'amafaranga_live_sync_v1';
+const STORAGE_PING_KEY = 'amafaranga_sync_ping_v1';
+
+let channel: BroadcastChannel | null = null;
+
+function getChannel(): BroadcastChannel | null {
+  if (typeof window === 'undefined' || !('BroadcastChannel' in window)) {
+    return null;
+  }
+  if (!channel) {
+    channel = new BroadcastChannel(CHANNEL_NAME);
+  }
+  return channel;
+}
+
+export function notifyLocalSync(topic: SyncTopic): void {
+  const payload = JSON.stringify({ topic, ts: Date.now() });
+  try {
+    getChannel()?.postMessage({ topic, ts: Date.now() });
+  } catch {
+    // Ignore BroadcastChannel errors
+  }
+  try {
+    localStorage.setItem(STORAGE_PING_KEY, payload);
+  } catch {
+    // Ignore restricted storage
+  }
+}
+
+export function subscribeLocalSync(
+  onSync: (topic: SyncTopic) => void
+): () => void {
+  const bc = getChannel();
+
+  const handleMessage = (event: MessageEvent<{ topic?: SyncTopic }>) => {
+    if (event.data?.topic) {
+      onSync(event.data.topic);
+    }
+  };
+
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === STORAGE_PING_KEY && event.newValue) {
+      try {
+        const parsed = JSON.parse(event.newValue) as { topic?: SyncTopic };
+        if (parsed.topic) onSync(parsed.topic);
+      } catch {
+        // Ignore malformed storage payload
+      }
+    }
+  };
+
+  bc?.addEventListener('message', handleMessage);
+  window.addEventListener('storage', handleStorage);
+
+  return () => {
+    bc?.removeEventListener('message', handleMessage);
+    window.removeEventListener('storage', handleStorage);
+  };
+}

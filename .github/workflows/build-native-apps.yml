@@ -1,0 +1,93 @@
+name: Build Native Apps (Android APK & Windows EXE)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'android-kotlin/**'
+      - 'windows-desktop/**'
+      - 'src/**'
+      - 'server.ts'
+      - 'package.json'
+      - 'supabase/schema.sql'
+      - '.github/workflows/build-native-apps.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-apk:
+    name: Build Android APK (Kotlin)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-kotlin
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build Debug APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: amafaranga-android-apk
+          path: android-kotlin/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  build-windows-exe:
+    name: Build Windows EXE (NSIS & Portable)
+    runs-on: windows-latest
+    env:
+      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install root web app dependencies
+        run: npm ci
+
+      - name: Install Windows desktop dependencies
+        working-directory: windows-desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build Windows Installer & Portable EXE
+        working-directory: windows-desktop
+        run: npm run dist:win
+
+      - name: Upload Windows EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: amafaranga-windows-exe
+          path: |
+            windows-desktop/release/*.exe
+            windows-desktop/release/*.blockmap
+          if-no-files-found: error

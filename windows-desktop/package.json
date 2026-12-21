@@ -1,0 +1,66 @@
+{
+  "name": "amafaranga-windows",
+  "productName": "Amafaranga",
+  "version": "1.0.0",
+  "description": "Standalone Windows desktop app for Amafaranga with real-time Supabase sync and live Rwanda CPI/BNR monitoring.",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "prepare:bundle": "node scripts/prepare-bundle.cjs",
+    "dist:win": "npm run prepare:bundle && electron-builder --win nsis portable --x64",
+    "start": "npm run prepare:bundle && electron ."
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "rw.amafaranga.desktop",
+    "productName": "Amafaranga",
+    "copyright": "Copyright © 2026 Amafaranga",
+    "asar": true,
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bundle/dist",
+        "to": "dist",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "bundle/server.mjs",
+        "to": "server.mjs"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "icon": "../public/favicon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Amafaranga"
+    },
+    "portable": {
+      "artifactName": "${productName}-Portable-${version}.exe"
+    }
+  }
+}

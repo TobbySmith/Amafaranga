@@ -1,0 +1,6 @@
+{
+  "name": "Amafaranga — Personal Salary & Budget Manager",
+  "description": "Offline-first Personal Salary & Monthly Budget Management System with RWF analytics, savings goals, RNIT investment tracking, and CSV exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
