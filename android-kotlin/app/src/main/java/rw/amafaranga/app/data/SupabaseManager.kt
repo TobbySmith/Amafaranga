@@ -10,7 +10,6 @@ import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.postgrest
-import io.github.jan.supabase.postgrest.query.filter.FilterOperator
 import io.github.jan.supabase.realtime.PostgresAction
 import io.github.jan.supabase.realtime.Realtime
 import io.github.jan.supabase.realtime.RealtimeChannel
@@ -206,7 +205,6 @@ class SupabaseManager(private val configStore: SupabaseConfigStore) {
         tables.forEach { tableName ->
             channel.postgresChangeFlow<PostgresAction>(schema = "public") {
                 table = tableName
-                filter("user_id", FilterOperator.EQ, userId)
             }.onEach {
                 onChange(tableName)
             }.launchIn(scope)
