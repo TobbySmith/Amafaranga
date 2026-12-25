@@ -148,7 +148,9 @@ class MainActivity : FragmentActivity() {
                             2 -> CreditorsTab(
                                 state = state,
                                 onAddCreditor = viewModel::addCreditor,
-                                onPayCreditor = viewModel::recordCreditorRepayment
+                                onPayCreditor = { item, amount, method, alsoLogExpense ->
+                                    viewModel.recordCreditorRepayment(item.row, amount, method, alsoLogExpense)
+                                }
                             )
                             else -> SettingsTab(
                                 state = state,
