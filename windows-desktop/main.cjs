@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, session, shell } = require('electron');
 const { spawn } = require('child_process');
 const http = require('http');
 const net = require('net');
@@ -151,6 +151,15 @@ async function createWindow() {
       event.preventDefault();
     }
   });
+
+  try {
+    await session.defaultSession.clearStorageData({
+      storages: ['serviceworkers', 'cachestorage'],
+    });
+    await session.defaultSession.clearCache();
+  } catch {
+    // Non-fatal: continue loading updated local bundle
+  }
 
   await mainWindow.loadURL(baseUrl);
 

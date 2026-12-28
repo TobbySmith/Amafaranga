@@ -865,10 +865,23 @@ export class ErrorOverlay extends HTMLElement {}
     const distPath = process.env.STATIC_DIST_DIR
       ? path.resolve(process.env.STATIC_DIST_DIR)
       : path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (
+            filePath.endsWith(`${path.sep}index.html`) ||
+            filePath.endsWith(`${path.sep}sw.js`) ||
+            filePath.endsWith(`${path.sep}manifest.webmanifest`)
+          ) {
+            res.setHeader('Cache-Control', 'no-store');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
       const indexFile = path.join(distPath, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-store');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Build output not found.');
