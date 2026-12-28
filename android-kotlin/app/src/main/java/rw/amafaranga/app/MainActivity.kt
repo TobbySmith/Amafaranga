@@ -165,6 +165,11 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        viewModel.syncNow()
+    }
+
     private fun canUseBiometrics(): Boolean {
         val manager = BiometricManager.from(this)
         return manager.canAuthenticate(

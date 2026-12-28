@@ -7,6 +7,7 @@ import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
+import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.postgrest
@@ -17,6 +18,7 @@ import io.github.jan.supabase.realtime.channel
 import io.github.jan.supabase.realtime.postgresChangeFlow
 import io.github.jan.supabase.realtime.realtime
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import rw.amafaranga.app.BuildConfig
@@ -76,7 +78,11 @@ class SupabaseManager(private val configStore: SupabaseConfigStore) {
             supabaseUrl = configStore.supabaseUrl.trim(),
             supabaseKey = configStore.supabaseAnonKey.trim()
         ) {
-            install(Auth)
+            install(Auth) {
+                autoLoadFromStorage = true
+                autoSaveToStorage = true
+                alwaysAutoRefresh = true
+            }
             install(Postgrest)
             install(Realtime)
         }
@@ -88,6 +94,9 @@ class SupabaseManager(private val configStore: SupabaseConfigStore) {
         realtimeChannel = null
         client = null
     }
+
+    fun sessionStatusFlow(): StateFlow<SessionStatus> =
+        ensureClient().auth.sessionStatus
 
     fun currentUserId(): String? = runCatching {
         ensureClient().auth.currentUserOrNull()?.id

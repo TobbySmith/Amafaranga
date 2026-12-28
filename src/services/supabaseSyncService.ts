@@ -59,6 +59,47 @@ function toLocalId(userId: string, remoteId: string): string {
   return remoteId.startsWith(prefix) ? remoteId.slice(prefix.length) : remoteId;
 }
 
+export type CloudMutationEvent =
+  | { state: 'syncing' }
+  | { state: 'synced'; at: string }
+  | { state: 'error'; message: string };
+
+type CloudStatusListener = (event: CloudMutationEvent) => void;
+const cloudStatusListeners = new Set<CloudStatusListener>();
+
+export function subscribeCloudSyncStatus(
+  listener: CloudStatusListener
+): () => void {
+  cloudStatusListeners.add(listener);
+  return () => {
+    cloudStatusListeners.delete(listener);
+  };
+}
+
+function emitCloudStatus(event: CloudMutationEvent): void {
+  for (const listener of cloudStatusListeners) {
+    try {
+      listener(event);
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
+async function runCloudMutation(
+  op: (userId: string) => PromiseLike<{ error: { message: string } | null }>
+): Promise<void> {
+  const userId = await getAuthenticatedUserId();
+  if (!userId || !supabase) return;
+  emitCloudStatus({ state: 'syncing' });
+  const { error } = await op(userId);
+  if (error) {
+    emitCloudStatus({ state: 'error', message: error.message });
+    throw new Error(error.message);
+  }
+  emitCloudStatus({ state: 'synced', at: new Date().toISOString() });
+}
+
 async function getAuthenticatedUserId(): Promise<string | null> {
   if (!isSupabaseConfigured || !supabase) return null;
   const { data } = await supabase.auth.getSession();
@@ -351,167 +392,169 @@ function mapLocalCreditorTx(userId: string, item: CreditorTransaction) {
   };
 }
 
-// --- Outbound Push Helpers (best-effort; local Dexie already committed) ---
+// --- Outbound Push Helpers (local Dexie already committed; errors surface to sync status) ---
 export async function pushSalaryConfigToCloud(item: SalaryConfig): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('salary_configs')
-    .upsert(mapLocalSalary(userId, item), { onConflict: 'user_id,month_key' });
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('salary_configs')
+      .upsert(mapLocalSalary(userId, item), { onConflict: 'user_id,month_key' })
+  );
 }
 
 export async function pushIncomeToCloud(item: IncomeRecord): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase.from('income_transactions').upsert(mapLocalIncome(userId, item));
+  await runCloudMutation((userId) =>
+    supabase!.from('income_transactions').upsert(mapLocalIncome(userId, item))
+  );
 }
 
 export async function deleteIncomeFromCloud(localId: string): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('income_transactions')
-    .delete()
-    .eq('user_id', userId)
-    .eq('id', toRemoteId(userId, localId));
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('income_transactions')
+      .delete()
+      .eq('user_id', userId)
+      .eq('id', toRemoteId(userId, localId))
+  );
 }
 
 export async function pushExpenseToCloud(item: ExpenseRecord): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase.from('expense_transactions').upsert(mapLocalExpense(userId, item));
+  await runCloudMutation((userId) =>
+    supabase!.from('expense_transactions').upsert(mapLocalExpense(userId, item))
+  );
 }
 
 export async function pushExpenseBatchToCloud(
   items: ExpenseRecord[]
 ): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase || items.length === 0) return;
-  await supabase
-    .from('expense_transactions')
-    .upsert(items.map((item) => mapLocalExpense(userId, item)));
+  if (items.length === 0) return;
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('expense_transactions')
+      .upsert(items.map((item) => mapLocalExpense(userId, item)))
+  );
 }
 
 export async function deleteExpenseFromCloud(localId: string): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('expense_transactions')
-    .delete()
-    .eq('user_id', userId)
-    .eq('id', toRemoteId(userId, localId));
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('expense_transactions')
+      .delete()
+      .eq('user_id', userId)
+      .eq('id', toRemoteId(userId, localId))
+  );
 }
 
 export async function pushBudgetCategoryToCloud(item: BudgetCategory): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('budget_categories')
-    .upsert(mapLocalCategory(userId, item), { onConflict: 'user_id,name' });
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('budget_categories')
+      .upsert(mapLocalCategory(userId, item), { onConflict: 'user_id,name' })
+  );
 }
 
 export async function deleteBudgetCategoryFromCloud(localId: string): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('budget_categories')
-    .delete()
-    .eq('user_id', userId)
-    .eq('id', toRemoteId(userId, localId));
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('budget_categories')
+      .delete()
+      .eq('user_id', userId)
+      .eq('id', toRemoteId(userId, localId))
+  );
 }
 
 export async function pushMonthlyBudgetToCloud(
   item: MonthlyBudgetOverride
 ): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('monthly_budgets')
-    .upsert(mapLocalMonthlyBudget(userId, item), {
-      onConflict: 'user_id,month_key,category_id',
-    });
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('monthly_budgets')
+      .upsert(mapLocalMonthlyBudget(userId, item), {
+        onConflict: 'user_id,month_key,category_id',
+      })
+  );
 }
 
 export async function pushSavingsGoalToCloud(item: SavingsGoal): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('savings_goals')
-    .upsert(mapLocalSavingsGoal(userId, item), { onConflict: 'user_id,bucket_key' });
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('savings_goals')
+      .upsert(mapLocalSavingsGoal(userId, item), { onConflict: 'user_id,bucket_key' })
+  );
 }
 
 export async function pushSavingsTransactionsToCloud(
   items: SavingsTransaction[]
 ): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase || items.length === 0) return;
-  await supabase
-    .from('savings_transactions')
-    .upsert(items.map((item) => mapLocalSavingsTx(userId, item)));
+  if (items.length === 0) return;
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('savings_transactions')
+      .upsert(items.map((item) => mapLocalSavingsTx(userId, item)))
+  );
 }
 
 export async function deleteSavingsTransactionFromCloud(
   localId: string
 ): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('savings_transactions')
-    .delete()
-    .eq('user_id', userId)
-    .eq('id', toRemoteId(userId, localId));
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('savings_transactions')
+      .delete()
+      .eq('user_id', userId)
+      .eq('id', toRemoteId(userId, localId))
+  );
 }
 
 export async function pushCreditorToCloud(item: CreditorRecord): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase.from('creditors').upsert(mapLocalCreditor(userId, item));
+  await runCloudMutation((userId) =>
+    supabase!.from('creditors').upsert(mapLocalCreditor(userId, item))
+  );
 }
 
 export async function deleteCreditorFromCloud(localId: string): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('creditors')
-    .delete()
-    .eq('user_id', userId)
-    .eq('id', toRemoteId(userId, localId));
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('creditors')
+      .delete()
+      .eq('user_id', userId)
+      .eq('id', toRemoteId(userId, localId))
+  );
 }
 
 export async function pushCreditorTransactionToCloud(
   item: CreditorTransaction
 ): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('creditor_transactions')
-    .upsert(mapLocalCreditorTx(userId, item));
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('creditor_transactions')
+      .upsert(mapLocalCreditorTx(userId, item))
+  );
 }
 
 export async function deleteCreditorTransactionFromCloud(
   localId: string
 ): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase
-    .from('creditor_transactions')
-    .delete()
-    .eq('user_id', userId)
-    .eq('id', toRemoteId(userId, localId));
+  await runCloudMutation((userId) =>
+    supabase!
+      .from('creditor_transactions')
+      .delete()
+      .eq('user_id', userId)
+      .eq('id', toRemoteId(userId, localId))
+  );
 }
 
 export async function pushPreferencesToCloud(prefs: AppPreferences): Promise<void> {
-  const userId = await getAuthenticatedUserId();
-  if (!userId || !supabase) return;
-  await supabase.from('user_preferences').upsert({
-    user_id: userId,
-    theme: prefs.theme,
-    currency: prefs.currency,
-    budget_warning_threshold: prefs.budgetWarningThreshold,
-    budget_alerts_enabled: prefs.budgetAlertsEnabled,
-    budget_exceed_alerts_enabled: prefs.budgetExceedAlertsEnabled,
-    updated_at: new Date().toISOString(),
-  });
+  await runCloudMutation((userId) =>
+    supabase!.from('user_preferences').upsert({
+      user_id: userId,
+      theme: prefs.theme,
+      currency: prefs.currency,
+      budget_warning_threshold: prefs.budgetWarningThreshold,
+      budget_alerts_enabled: prefs.budgetAlertsEnabled,
+      budget_exceed_alerts_enabled: prefs.budgetExceedAlertsEnabled,
+      updated_at: new Date().toISOString(),
+    })
+  );
 }
 
 export async function clearAllCloudData(): Promise<void> {
@@ -811,10 +854,10 @@ export async function syncAllWithSupabase(userId: string): Promise<void> {
       ),
     };
     savePreferences(merged);
-    notifyLocalSync('preferences');
+    notifyLocalSync('preferences', 'remote');
   }
 
-  notifyLocalSync('finance');
+  notifyLocalSync('finance', 'remote');
 }
 
 export async function syncCurrentUserIfSignedIn(): Promise<void> {
@@ -896,10 +939,10 @@ export function subscribeSupabaseRealtime(
                 current.budgetExceedAlertsEnabled
             ),
           });
-          notifyLocalSync('preferences');
+          notifyLocalSync('preferences', 'remote');
         }
       }
-      notifyLocalSync('finance');
+      notifyLocalSync('finance', 'remote');
       onSyncEvent?.();
     } catch (err) {
       console.error('Realtime sync apply error:', err);
@@ -940,7 +983,16 @@ export function subscribeSupabaseRealtime(
     );
   }
 
-  channel.subscribe();
+  channel.subscribe((status) => {
+    if (status === 'SUBSCRIBED') {
+      emitCloudStatus({ state: 'synced', at: new Date().toISOString() });
+    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      emitCloudStatus({
+        state: 'error',
+        message: 'Realtime connection interrupted. Auto-sync will retry.',
+      });
+    }
+  });
 
   return () => {
     void supabase?.removeChannel(channel);

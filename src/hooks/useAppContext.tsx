@@ -9,6 +9,7 @@ import React, {
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   pushPreferencesToCloud,
+  subscribeCloudSyncStatus,
   subscribeSupabaseRealtime,
   syncAllWithSupabase,
 } from '../services/supabaseSyncService';
@@ -104,6 +105,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [syncError, setSyncError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const syncInFlightRef = useRef(false);
+  const syncQueuedRef = useRef(false);
 
   const finance = useFinanceData();
 
@@ -120,8 +122,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   }, []);
 
+  useEffect(() => {
+    if (!authUser) return;
+    return subscribeCloudSyncStatus((event) => {
+      if (event.state === 'syncing') {
+        setSyncStatus('syncing');
+      } else if (event.state === 'synced') {
+        setSyncStatus('synced');
+        setSyncError(null);
+        setLastSyncedAt(event.at);
+      } else {
+        setSyncStatus('error');
+        setSyncError(event.message);
+      }
+    });
+  }, [authUser]);
+
   const runSyncForUser = useCallback(async (userId: string) => {
-    if (!isSupabaseConfigured || !supabase || syncInFlightRef.current) return;
+    if (!isSupabaseConfigured || !supabase) return;
+    if (syncInFlightRef.current) {
+      syncQueuedRef.current = true;
+      return;
+    }
     syncInFlightRef.current = true;
     setSyncStatus('syncing');
     setSyncError(null);
@@ -136,6 +158,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       );
     } finally {
       syncInFlightRef.current = false;
+      if (syncQueuedRef.current) {
+        syncQueuedRef.current = false;
+        void runSyncForUser(userId);
+      }
     }
   }, []);
 
@@ -184,9 +210,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
-  // Automatic full merge + Realtime WebSocket subscription when signed in
+  // Automatic full merge, live Realtime subscription, auto-push on local edits, and focus/interval sync
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase || !authUser) return;
+
+    let debounceTimer: number | null = null;
+    const scheduleAutoSync = (delayMs = 450) => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        if (navigator.onLine) {
+          void runSyncForUser(authUser.id);
+        }
+      }, delayMs);
+    };
 
     void runSyncForUser(authUser.id);
 
@@ -196,14 +235,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setSyncError(null);
     });
 
+    const unsubscribeLocalEdits = subscribeLocalSync((topic, source) => {
+      if (source === 'local' && topic === 'finance') {
+        scheduleAutoSync(400);
+      }
+    });
+
     const handleOnline = () => {
       void runSyncForUser(authUser.id);
     };
+    const handleFocus = () => {
+      if (navigator.onLine) {
+        scheduleAutoSync(200);
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        scheduleAutoSync(200);
+      }
+    };
+
+    const periodicSync = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void runSyncForUser(authUser.id);
+      }
+    }, 15000);
+
     window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      window.clearInterval(periodicSync);
       unsubscribeRealtime();
+      unsubscribeLocalEdits();
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [authUser, runSyncForUser]);
 

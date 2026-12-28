@@ -3,6 +3,8 @@ package rw.amafaranga.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.jan.supabase.auth.status.SessionStatus
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +65,9 @@ class AmafarangaViewModel(application: Application) : AndroidViewModel(applicati
     )
     val uiState: StateFlow<AmafarangaUiState> = _uiState.asStateFlow()
 
+    private var sessionJob: Job? = null
+    private var activeUserId: String? = null
+
     init {
         viewModelScope.launch {
             macroRepo.observeLiveMacro().collect { snapshot ->
@@ -70,16 +75,42 @@ class AmafarangaViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         if (configStore.isConfigured()) {
-            val uid = supabase.currentUserId()
-            if (uid != null) {
-                viewModelScope.launch {
-                    _uiState.update {
-                        it.copy(
-                            isSignedIn = true,
-                            userEmail = supabase.currentUserEmail().orEmpty()
-                        )
+            observeAuthSession()
+        }
+    }
+
+    private fun observeAuthSession() {
+        sessionJob?.cancel()
+        sessionJob = viewModelScope.launch {
+            runCatching {
+                supabase.sessionStatusFlow().collect { status ->
+                    when (status) {
+                        is SessionStatus.Authenticated -> {
+                            val uid = status.session.user?.id ?: return@collect
+                            val email = status.session.user?.email.orEmpty()
+                            _uiState.update {
+                                it.copy(
+                                    isSignedIn = true,
+                                    userEmail = email
+                                )
+                            }
+                            if (activeUserId != uid) {
+                                activeUserId = uid
+                                syncAllAndSubscribe(uid)
+                            }
+                        }
+                        is SessionStatus.NotAuthenticated -> {
+                            activeUserId = null
+                            _uiState.update {
+                                it.copy(
+                                    isSignedIn = false,
+                                    userEmail = "",
+                                    syncStatus = "Signed out"
+                                )
+                            }
+                        }
+                        else -> Unit
                     }
-                    syncAllAndSubscribe(uid)
                 }
             }
         }
@@ -88,6 +119,7 @@ class AmafarangaViewModel(application: Application) : AndroidViewModel(applicati
     fun saveSupabaseConfig(url: String, anonKey: String) {
         configStore.supabaseUrl = url.trim()
         configStore.supabaseAnonKey = anonKey.trim()
+        activeUserId = null
         supabase.resetClient()
         val ok = configStore.isConfigured()
         _uiState.update {
@@ -96,8 +128,11 @@ class AmafarangaViewModel(application: Application) : AndroidViewModel(applicati
                 supabaseUrl = configStore.supabaseUrl,
                 supabaseAnonKey = configStore.supabaseAnonKey,
                 errorMessage = if (ok) null else "Enter a valid HTTPS Supabase URL and Anon Key.",
-                infoMessage = if (ok) "Supabase project saved. Sign in to sync live." else null
+                infoMessage = if (ok) "Supabase project saved. Sign in once to sync live." else null
             )
+        }
+        if (ok) {
+            observeAuthSession()
         }
     }
 
@@ -122,7 +157,10 @@ class AmafarangaViewModel(application: Application) : AndroidViewModel(applicati
                         userEmail = supabase.currentUserEmail() ?: email.trim()
                     )
                 }
-                syncAllAndSubscribe(uid)
+                if (activeUserId != uid) {
+                    activeUserId = uid
+                    syncAllAndSubscribe(uid)
+                }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(syncStatus = "Error", errorMessage = err.message ?: "Sign-in failed.")
@@ -141,7 +179,10 @@ class AmafarangaViewModel(application: Application) : AndroidViewModel(applicati
                     _uiState.update {
                         it.copy(isSignedIn = true, userEmail = email.trim())
                     }
-                    syncAllAndSubscribe(uid)
+                    if (activeUserId != uid) {
+                        activeUserId = uid
+                        syncAllAndSubscribe(uid)
+                    }
                 } else {
                     _uiState.update {
                         it.copy(
@@ -159,6 +200,7 @@ class AmafarangaViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun signOut() {
+        activeUserId = null
         viewModelScope.launch {
             runCatching { supabase.signOut() }
             _uiState.update {

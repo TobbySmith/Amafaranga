@@ -25,6 +25,19 @@ function isSafeExternalUrl(rawUrl) {
   }
 }
 
+const PREFERRED_PORT = 47831;
+
+function canUsePort(port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', () => resolve(false));
+    srv.listen(port, '127.0.0.1', () => {
+      srv.close(() => resolve(true));
+    });
+  });
+}
+
 function getFreePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -36,6 +49,13 @@ function getFreePort() {
       srv.close(() => resolve(port));
     });
   });
+}
+
+async function getStablePort() {
+  if (await canUsePort(PREFERRED_PORT)) {
+    return PREFERRED_PORT;
+  }
+  return getFreePort();
 }
 
 function waitForServer(url, timeoutMs = 15000) {
@@ -89,7 +109,7 @@ function startEmbeddedServer(port) {
 }
 
 async function createWindow() {
-  const port = await getFreePort();
+  const port = await getStablePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   serverProcess = startEmbeddedServer(port);
   await waitForServer(baseUrl);
