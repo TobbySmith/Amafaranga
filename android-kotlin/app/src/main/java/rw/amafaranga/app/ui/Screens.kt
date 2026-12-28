@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -27,6 +28,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -416,9 +419,22 @@ fun DashboardTab(
     }
 
     if (addDialogOpen) {
+        val defaultCategories = listOf(
+            "Food", "Transport", "Rent", "Electricity", "Internet", "Airtime",
+            "Education", "Family Support", "Healthcare", "Personal Expenses",
+            "Entertainment", "Shopping", "Emergency Fund", "Savings",
+            "Other Expenses", "Debt Repayment"
+        )
+        val availableCategories = remember(state.expenses) {
+            (defaultCategories + state.expenses.map { it.category }.filter { it.isNotBlank() }).distinct()
+        }
+        val paymentMethods = listOf("MTN MoMo", "Cash", "Airtel Money", "Bank", "Card", "Other")
         var desc by remember { mutableStateOf("") }
         var amount by remember { mutableStateOf("") }
-        var category by remember { mutableStateOf("Food") }
+        var category by remember { mutableStateOf(availableCategories.first()) }
+        var categoryMenuOpen by remember { mutableStateOf(false) }
+        var method by remember { mutableStateOf(paymentMethods.first()) }
+        var methodMenuOpen by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { addDialogOpen = false },
             containerColor = SurfaceCard,
@@ -433,7 +449,66 @@ fun DashboardTab(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                     )
-                    OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Category") }, singleLine = true)
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { categoryMenuOpen = true },
+                            border = BorderStroke(1.dp, BorderGold),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Category: $category", color = Color.White, fontSize = 13.sp)
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = GoldPrimary)
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = categoryMenuOpen,
+                            onDismissRequest = { categoryMenuOpen = false }
+                        ) {
+                            availableCategories.forEach { cat ->
+                                DropdownMenuItem(
+                                    text = { Text(cat) },
+                                    onClick = {
+                                        category = cat
+                                        categoryMenuOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { methodMenuOpen = true },
+                            border = BorderStroke(1.dp, BorderGold),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Method: $method", color = Color.White, fontSize = 13.sp)
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = GoldPrimary)
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = methodMenuOpen,
+                            onDismissRequest = { methodMenuOpen = false }
+                        ) {
+                            paymentMethods.forEach { pm ->
+                                DropdownMenuItem(
+                                    text = { Text(pm) },
+                                    onClick = {
+                                        method = pm
+                                        methodMenuOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -441,7 +516,7 @@ fun DashboardTab(
                     onClick = {
                         val amt = amount.toDoubleOrNull() ?: 0.0
                         if (desc.isNotBlank() && amt > 0) {
-                            onAddExpense(desc, amt, category.ifBlank { "Other Expenses" }, "MTN MoMo")
+                            onAddExpense(desc, amt, category.ifBlank { "Other Expenses" }, method)
                             addDialogOpen = false
                         }
                     },

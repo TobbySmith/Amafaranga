@@ -11,7 +11,7 @@ import { ExpenseFormModal } from '../components/forms/ExpenseFormModal';
 import { PAYMENT_METHODS } from '../database/schema';
 import { useApp } from '../hooks/useAppContext';
 import { exportMonthlyExpensesCsv } from '../services/exportService';
-import { deleteExpense } from '../services/transactionService';
+import { deleteExpense, updateExpense } from '../services/transactionService';
 import type { ExpenseRecord } from '../types/finance';
 import {
   formatCurrency,
@@ -37,6 +37,30 @@ export const Expenses: React.FC = () => {
   );
 
   const monthBounds = getMonthDateBounds(preferences.selectedMonth);
+
+  const allCategoryNames = useMemo(() => {
+    const names = new Set<string>(finance.budgetCategories.map((c) => c.name));
+    for (const exp of finance.expenseTransactions) {
+      if (exp.category) names.add(exp.category);
+    }
+    return Array.from(names);
+  }, [finance.budgetCategories, finance.expenseTransactions]);
+
+  const handleInlineCategoryChange = async (
+    exp: ExpenseRecord,
+    nextCategory: string
+  ) => {
+    if (!nextCategory || nextCategory === exp.category) return;
+    try {
+      await updateExpense(exp.id, { category: nextCategory });
+      notify('success', `Category updated to ${nextCategory}.`);
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error ? err.message : 'Failed to update category.'
+      );
+    }
+  };
 
   const filteredExpenses = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -164,9 +188,9 @@ export const Expenses: React.FC = () => {
             className="rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3 py-2 text-sm text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
           >
             <option value="ALL">All Categories</option>
-            {finance.budgetCategories.map((c) => (
-              <option key={c.id} value={c.name}>
-                {c.name}
+            {allCategoryNames.map((name) => (
+              <option key={name} value={name}>
+                {name}
               </option>
             ))}
           </select>
@@ -307,8 +331,21 @@ export const Expenses: React.FC = () => {
                         </div>
                       )}
                     </td>
-                    <td className="py-3 pr-4 text-xs text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
-                      {exp.category}
+                    <td className="py-3 pr-4 whitespace-nowrap">
+                      <select
+                        value={exp.category}
+                        onChange={(e) =>
+                          void handleInlineCategoryChange(exp, e.target.value)
+                        }
+                        aria-label={`Change category for ${exp.description}`}
+                        className="rounded-lg bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] hover:border-[#D4AF37] px-2.5 py-1 text-xs text-[#111111] dark:text-neutral-200 focus:outline-none focus:ring-2 focus:ring-[#D4AF37] cursor-pointer transition-colors"
+                      >
+                        {allCategoryNames.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
                     </td>
                     <td className="py-3 pr-4 text-xs text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
                       {exp.paymentMethod}

@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, X } from 'lucide-react';
 import { PAYMENT_METHODS } from '../../database/schema';
 import { useApp } from '../../hooks/useAppContext';
+import { createBudgetCategory } from '../../services/budgetService';
 import { addExpense, updateExpense } from '../../services/transactionService';
 import type { ExpenseRecord, PaymentMethod } from '../../types/finance';
 import { getTodayDateString } from '../../utils/formatters';
@@ -29,8 +30,24 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [creatingCategory, setCreatingCategory] = useState(false);
+
+  const initKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initKeyRef.current = null;
+      return;
+    }
+
+    const nextKey = editing ? `edit:${editing.id}` : 'new';
+    if (initKeyRef.current === nextKey) {
+      return;
+    }
+    initKeyRef.current = nextKey;
+
     if (editing) {
       setDescription(editing.description);
       setAmount(String(editing.amount));
@@ -46,10 +63,59 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
       setPaymentMethod('MTN MoMo');
       setNotes('');
     }
+    setAddingCategory(false);
+    setNewCategoryName('');
     setError('');
   }, [open, editing, categories]);
 
+  const categoryOptions = useMemo(() => {
+    const names = new Set(categories.map((c) => c.name));
+    const list = categories.map((c) => ({ id: c.id, name: c.name }));
+    if (category && !names.has(category)) {
+      list.unshift({ id: `current_${category}`, name: category });
+    }
+    return list;
+  }, [categories, category]);
+
   if (!open) return null;
+
+  const handleCreateCategory = async () => {
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) {
+      setError('Enter a category name.');
+      return;
+    }
+    const existing = categories.find(
+      (c) => c.name.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (existing) {
+      setCategory(existing.name);
+      setNewCategoryName('');
+      setAddingCategory(false);
+      setError('');
+      return;
+    }
+
+    setCreatingCategory(true);
+    setError('');
+    try {
+      const created = await createBudgetCategory({
+        name: trimmed,
+        monthlyLimit: 0,
+        color: '#D4AF37',
+      });
+      setCategory(created.name);
+      setNewCategoryName('');
+      setAddingCategory(false);
+      notify('success', `Category "${created.name}" created and selected.`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to create category.'
+      );
+    } finally {
+      setCreatingCategory(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,7 +128,7 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
       setError('Amount must be greater than zero.');
       return;
     }
-    if (!category) {
+    if (!category.trim()) {
       setError('Select a category.');
       return;
     }
@@ -74,7 +140,7 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
         await updateExpense(editing.id, {
           description,
           amount: numericAmount,
-          category,
+          category: category.trim(),
           date,
           paymentMethod,
           notes,
@@ -84,7 +150,7 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
         await addExpense({
           description,
           amount: numericAmount,
-          category,
+          category: category.trim(),
           date,
           paymentMethod,
           notes,
@@ -163,20 +229,61 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1.5">
-                Category *
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                  Category *
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddingCategory((prev) => !prev);
+                    setError('');
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#96771B] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{addingCategory ? 'Cancel' : 'New category'}</span>
+                </button>
+              </div>
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
+                aria-label="Category"
                 className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3.5 py-2.5 text-sm text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
               >
-                {categories.map((cat) => (
+                {categoryOptions.map((cat) => (
                   <option key={cat.id} value={cat.name}>
                     {cat.name}
                   </option>
                 ))}
               </select>
+
+              {addingCategory && (
+                <div className="mt-2 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleCreateCategory();
+                      }
+                    }}
+                    placeholder="New category name"
+                    autoFocus
+                    className="flex-1 min-w-0 rounded-lg bg-[#FFFDF7] dark:bg-black border border-[#D4AF37]/60 px-3 py-1.5 text-xs text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                  />
+                  <button
+                    type="button"
+                    disabled={creatingCategory}
+                    onClick={() => void handleCreateCategory()}
+                    className="px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#C19F33] text-black text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-60"
+                  >
+                    {creatingCategory ? 'Adding...' : 'Add'}
+                  </button>
+                </div>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1.5">
@@ -187,6 +294,7 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
                 onChange={(e) =>
                   setPaymentMethod(e.target.value as PaymentMethod)
                 }
+                aria-label="Payment Method"
                 className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3.5 py-2.5 text-sm text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
               >
                 {PAYMENT_METHODS.map((pm) => (
