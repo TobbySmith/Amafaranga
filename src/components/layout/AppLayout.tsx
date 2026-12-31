@@ -237,10 +237,10 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({
               >
                 {authUser
                   ? syncStatus === 'syncing'
-                    ? 'Syncing Cloud...'
+                    ? 'Syncing...'
                     : syncStatus === 'error'
                     ? 'Sync Issue — Retry'
-                    : 'Cloud Sync Active'
+                    : 'Cloud Connected'
                   : 'Connect Cloud Sync'}
               </span>
             )}

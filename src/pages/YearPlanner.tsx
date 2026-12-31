@@ -112,6 +112,7 @@ export const YearPlanner: React.FC = () => {
   }, [preferences.selectedMonth]);
 
   const [year, setYear] = useState<number>(initialYear);
+  const [incomeBasis, setIncomeBasis] = useState<'earned' | 'salary' | 'auto'>('auto');
   const [chartMode, setChartMode] = useState<'flow' | 'cumulative'>('flow');
   const [categoriesExpanded, setCategoriesExpanded] = useState<boolean>(true);
   const [showNotesRow, setShowNotesRow] = useState<boolean>(true);
@@ -296,12 +297,54 @@ export const YearPlanner: React.FC = () => {
     }, 0);
   }, [finance.savingsGoals, savingsDrafts]);
 
+  // Earned income run-rate across months with logged income in this year
+  const earnedStats = useMemo(() => {
+    const monthsWithEarned = monthKeys.filter(
+      (mk) => (actuals.incomeByMonth.get(mk) ?? 0) > 0
+    );
+    const totalEarned = monthsWithEarned.reduce(
+      (sum, mk) => sum + (actuals.incomeByMonth.get(mk) ?? 0),
+      0
+    );
+    const count = monthsWithEarned.length;
+    const avgMonthlyEarned = count > 0 ? totalEarned / count : 0;
+    const annualizedFromEarned = avgMonthlyEarned * 12;
+    return {
+      totalEarned,
+      monthsWithEarned: count,
+      avgMonthlyEarned,
+      annualizedFromEarned,
+    };
+  }, [monthKeys, actuals.incomeByMonth]);
+
+  // Baseline monthly budget directly from Budget categories default limits
+  const baselineMonthlyBudget = useMemo(
+    () => sortedCategories.reduce((sum, cat) => sum + cat.monthlyLimit, 0),
+    [sortedCategories]
+  );
+
+  // Auto-select 'earned' when the user has logged income, otherwise 'salary'
+  const activeIncomeBasis: 'earned' | 'salary' =
+    incomeBasis === 'auto'
+      ? earnedStats.totalEarned > 0
+        ? 'earned'
+        : 'salary'
+      : incomeBasis;
+
   // Real-time 12-month rollups & chart series
   const monthlyData: YearPlannerChartPoint[] = useMemo(() => {
     let cumulative = 0;
     return monthKeys.map((mk, idx) => {
-      const plannedIncome = getEffectiveSalary(mk);
+      const salaryPlan = getEffectiveSalary(mk);
       const actualIncome = actuals.incomeByMonth.get(mk) ?? 0;
+      const plannedIncome =
+        activeIncomeBasis === 'earned'
+          ? actualIncome > 0
+            ? actualIncome
+            : earnedStats.avgMonthlyEarned > 0
+            ? earnedStats.avgMonthlyEarned
+            : salaryPlan
+          : salaryPlan;
       const plannedBudget = sortedCategories.reduce(
         (sum, cat) => sum + getEffectiveCategoryLimit(cat.id, mk, cat.monthlyLimit),
         0
@@ -332,12 +375,19 @@ export const YearPlanner: React.FC = () => {
     overrideMap,
     salaryDrafts,
     budgetDrafts,
+    activeIncomeBasis,
+    earnedStats.avgMonthlyEarned,
   ]);
 
   const annualTotals = useMemo(() => {
+    const plannedSalaryIncome = monthKeys.reduce(
+      (s, mk) => s + getEffectiveSalary(mk),
+      0
+    );
     const plannedIncome = monthlyData.reduce((s, m) => s + m.plannedIncome, 0);
     const actualIncome = monthlyData.reduce((s, m) => s + m.actualIncome, 0);
     const plannedBudget = monthlyData.reduce((s, m) => s + m.plannedBudget, 0);
+    const avgMonthlyBudget = plannedBudget / 12;
     const actualSpent = monthlyData.reduce((s, m) => s + m.actualSpent, 0);
     const plannedSavings = monthlyData.reduce((s, m) => s + m.plannedSavings, 0);
     const actualSavings = monthKeys.reduce(
@@ -352,9 +402,11 @@ export const YearPlanner: React.FC = () => {
     const utilizationPct = plannedBudget > 0 ? (actualSpent / plannedBudget) * 100 : 0;
 
     return {
+      plannedSalaryIncome,
       plannedIncome,
       actualIncome,
       plannedBudget,
+      avgMonthlyBudget,
       actualSpent,
       plannedSavings,
       actualSavings,
@@ -362,7 +414,7 @@ export const YearPlanner: React.FC = () => {
       savingsRate,
       utilizationPct,
     };
-  }, [monthlyData, monthKeys, actuals]);
+  }, [monthlyData, monthKeys, actuals, salaryConfigByMonth, salaryDrafts]);
 
   // Persistence handlers
   const commitSalary = async (mk: string) => {
@@ -683,13 +735,19 @@ export const YearPlanner: React.FC = () => {
 
     rows.push(
       makeRow(
-        `Planned Income (${preferences.currency})`,
+        `Projected Income — ${activeIncomeBasis === 'earned' ? 'Earned Basis' : 'Salary Basis'} (${preferences.currency})`,
         monthlyData.map((m) => m.plannedIncome)
       )
     );
     rows.push(
       makeRow(
-        `Actual Income (${preferences.currency})`,
+        `Expected Salary Plan (${preferences.currency})`,
+        monthKeys.map((mk) => getEffectiveSalary(mk))
+      )
+    );
+    rows.push(
+      makeRow(
+        `Actual Income Earned (${preferences.currency})`,
         monthlyData.map((m) => m.actualIncome)
       )
     );
@@ -781,13 +839,11 @@ export const YearPlanner: React.FC = () => {
             <span className="text-[#D4AF37]">Planner</span>
           </h1>
           <p className="text-sm text-neutral-600 dark:text-neutral-400 mt-0.5">
-            Plan all 12 months of {year} live — changes save automatically
+            Annual income and budget projections for {year} — edits save locally
             {authUser
-              ? syncStatus === 'syncing'
-                ? ' and sync to cloud...'
-                : syncStatus === 'error'
-                ? ' locally (cloud sync paused — check Settings).'
-                : ' and sync across your devices.'
+              ? syncStatus === 'error'
+                ? ' (sync paused — check Settings).'
+                : '. Use Settings → Sync Now anytime.'
               : ' to this device.'}
             {savingLabel ? (
               <span className="ml-2 font-medium text-[#96771B] dark:text-[#D4AF37]">
@@ -844,16 +900,70 @@ export const YearPlanner: React.FC = () => {
         </div>
       </div>
 
+      {/* Income Basis Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <p className="text-xs text-neutral-600 dark:text-neutral-400">
+          Annual income basis:{' '}
+          <span className="font-semibold text-[#111111] dark:text-white">
+            {activeIncomeBasis === 'earned'
+              ? earnedStats.monthsWithEarned > 0
+                ? `Projected from income earned (${earnedStats.monthsWithEarned} mo logged)`
+                : 'No income earned yet (using expected salary)'
+              : 'Manual expected salary plan'}
+          </span>
+        </p>
+        <div className="inline-flex items-center rounded-xl border border-[#EAE4D3] dark:border-[#242424] bg-white dark:bg-[#0D0B06] p-0.5 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setIncomeBasis('earned')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              activeIncomeBasis === 'earned'
+                ? 'bg-[#D4AF37] text-black'
+                : 'text-neutral-600 dark:text-neutral-400 hover:text-[#111111] dark:hover:text-white'
+            }`}
+          >
+            Income Earned
+          </button>
+          <button
+            type="button"
+            onClick={() => setIncomeBasis('salary')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              activeIncomeBasis === 'salary'
+                ? 'bg-[#D4AF37] text-black'
+                : 'text-neutral-600 dark:text-neutral-400 hover:text-[#111111] dark:hover:text-white'
+            }`}
+          >
+            Expected Salary
+          </button>
+        </div>
+      </div>
+
       {/* Annual KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="rounded-2xl bg-black dark:bg-[#0D0B06] border border-[#D4AF37]/45 p-5 text-white">
-          <p className="text-xs font-medium text-[#D4AF37]">Planned Annual Income</p>
+          <p className="text-xs font-medium text-[#D4AF37]">
+            {activeIncomeBasis === 'earned'
+              ? 'Planned Annual Income (Earned)'
+              : 'Planned Annual Income (Salary)'}
+          </p>
           <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-white">
             {formatCurrency(annualTotals.plannedIncome, preferences.currency)}
           </p>
           <p className="mt-1 text-[11px] font-mono tabular-nums text-neutral-300">
-            Actual logged: {formatCurrency(annualTotals.actualIncome, preferences.currency)}
+            {activeIncomeBasis === 'earned' && earnedStats.monthsWithEarned > 0
+              ? `Avg ${formatCurrency(earnedStats.avgMonthlyEarned, preferences.currency)}/mo · Earned YTD: ${formatCurrency(earnedStats.totalEarned, preferences.currency)}`
+              : `Earned YTD: ${formatCurrency(annualTotals.actualIncome, preferences.currency)}`}
           </p>
+          {activeIncomeBasis === 'salary' && earnedStats.annualizedFromEarned > 0 && (
+            <p className="mt-0.5 text-[11px] font-mono tabular-nums text-[#F3D675]">
+              Earned pace: {formatCurrency(earnedStats.annualizedFromEarned, preferences.currency)}/yr
+            </p>
+          )}
+          {activeIncomeBasis === 'earned' && annualTotals.plannedSalaryIncome > 0 && (
+            <p className="mt-0.5 text-[11px] font-mono tabular-nums text-neutral-400">
+              Salary plan: {formatCurrency(annualTotals.plannedSalaryIncome, preferences.currency)}/yr
+            </p>
+          )}
         </div>
 
         <div className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 border-t-2 border-t-[#D4AF37] p-5">
@@ -864,7 +974,14 @@ export const YearPlanner: React.FC = () => {
             {formatCurrency(annualTotals.plannedBudget, preferences.currency)}
           </p>
           <p className="mt-1 text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
-            Spent: {formatCurrency(annualTotals.actualSpent, preferences.currency)}
+            {formatCurrency(annualTotals.avgMonthlyBudget, preferences.currency)}/mo avg
+            {baselineMonthlyBudget > 0 &&
+            Math.abs(baselineMonthlyBudget - annualTotals.avgMonthlyBudget) > 1
+              ? ` (base ${formatCurrency(baselineMonthlyBudget, preferences.currency)})`
+              : ' from budget plan'}
+          </p>
+          <p className="mt-0.5 text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
+            Spent YTD: {formatCurrency(annualTotals.actualSpent, preferences.currency)}
             {annualTotals.plannedBudget > 0
               ? ` (${annualTotals.utilizationPct.toFixed(1)}%)`
               : ''}
@@ -1176,11 +1293,59 @@ export const YearPlanner: React.FC = () => {
                   );
                 })}
                 <td className="sticky right-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-2 text-right font-mono tabular-nums font-bold text-[#111111] dark:text-white border-l border-[#EAE4D3] dark:border-[#242424]">
-                  <div>{formatCurrency(annualTotals.plannedIncome, preferences.currency)}</div>
+                  <div>{formatCurrency(annualTotals.plannedSalaryIncome, preferences.currency)}</div>
                   {annualTotals.actualIncome > 0 && (
                     <div className="text-[10px] font-normal text-neutral-500 dark:text-neutral-400">
                       Act: {formatCurrency(annualTotals.actualIncome, preferences.currency)}
                     </div>
+                  )}
+                </td>
+              </tr>
+
+              {/* Actual / Projected Income (Earned Basis) Row */}
+              <tr className="bg-[#FFFBF0]/50 dark:bg-[#12100B]/60">
+                <td className="sticky left-0 z-10 bg-[#FFFBF0] dark:bg-[#12100B] px-4 py-2 border-r border-[#EAE4D3] dark:border-[#242424]">
+                  <span className="font-semibold text-[#96771B] dark:text-[#D4AF37]">
+                    {activeIncomeBasis === 'earned'
+                      ? 'Annual Income (Earned)'
+                      : 'Actual Income Earned'}
+                  </span>
+                </td>
+                {monthlyData.map((m, idx) => {
+                  const hasEarned = m.actualIncome > 0;
+                  const value =
+                    activeIncomeBasis === 'earned' ? m.plannedIncome : m.actualIncome;
+                  return (
+                    <td
+                      key={m.monthKey}
+                      className={`px-3.5 py-2 text-right font-mono tabular-nums ${
+                        idx === activeMonthIndex ? 'bg-[#D4AF37]/10' : ''
+                      } ${
+                        hasEarned
+                          ? 'font-semibold text-[#111111] dark:text-white'
+                          : 'text-neutral-500 dark:text-neutral-400'
+                      }`}
+                    >
+                      {value > 0
+                        ? formatCurrency(value, preferences.currency).replace(
+                            `${preferences.currency} `,
+                            ''
+                          )
+                        : '—'}
+                      {activeIncomeBasis === 'earned' && !hasEarned && value > 0 && (
+                        <div className="text-[10px] font-normal text-neutral-400">
+                          Est.
+                        </div>
+                      )}
+                    </td>
+                  );
+                })}
+                <td className="sticky right-0 z-10 bg-[#FFFBF0] dark:bg-[#12100B] px-4 py-2 text-right font-mono tabular-nums font-bold text-[#96771B] dark:text-[#D4AF37] border-l border-[#EAE4D3] dark:border-[#242424]">
+                  {formatCurrency(
+                    activeIncomeBasis === 'earned'
+                      ? annualTotals.plannedIncome
+                      : annualTotals.actualIncome,
+                    preferences.currency
                   )}
                 </td>
               </tr>

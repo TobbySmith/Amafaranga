@@ -192,6 +192,9 @@ export const Budget: React.FC = () => {
                 )}`
               : 'Set expected salary in Salary'}
           </p>
+          <p className="mt-0.5 text-[11px] font-mono tabular-nums text-[#F3D675]">
+            Annual plan: {formatCurrency(totals.totalBudgeted * 12, preferences.currency)}
+          </p>
         </div>
 
         <div className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 border-t-2 border-t-[#D4AF37] p-5">

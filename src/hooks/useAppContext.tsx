@@ -217,77 +217,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
-  // Automatic full merge, live Realtime subscription, auto-push on local edits, and focus/interval sync
+  // Run one initial sync on sign-in/load; further full syncs happen on manual Sync Now
+  const initialSyncedUserRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase || !authUser) return;
+    if (!isSupabaseConfigured || !supabase || !authUser) {
+      initialSyncedUserRef.current = null;
+      return;
+    }
 
-    let debounceTimer: number | null = null;
-    const scheduleAutoSync = (delayMs = 450) => {
-      if (debounceTimer !== null) {
-        window.clearTimeout(debounceTimer);
-      }
-      debounceTimer = window.setTimeout(() => {
-        debounceTimer = null;
-        if (navigator.onLine) {
-          void runSyncForUser(authUser.id);
-        }
-      }, delayMs);
-    };
+    if (initialSyncedUserRef.current !== authUser.id && navigator.onLine) {
+      initialSyncedUserRef.current = authUser.id;
+      void runSyncForUser(authUser.id);
+    }
 
-    void runSyncForUser(authUser.id);
-
-    const unsubscribeRealtime = subscribeSupabaseRealtime(
-      authUser.id,
-      () => {
-        setLastSyncedAt(new Date().toISOString());
-        setSyncStatus('synced');
-        setSyncError(null);
-      },
-      () => {
-        scheduleAutoSync(120);
-      }
-    );
-
-    const unsubscribeLocalEdits = subscribeLocalSync((topic, source) => {
-      if (source === 'local' && topic === 'finance') {
-        scheduleAutoSync(150);
-      }
+    const unsubscribeRealtime = subscribeSupabaseRealtime(authUser.id, () => {
+      setLastSyncedAt(new Date().toISOString());
+      setSyncStatus('synced');
+      setSyncError(null);
     });
 
-    const handleOnline = () => {
-      void runSyncForUser(authUser.id);
-    };
-    const handleFocus = () => {
-      if (navigator.onLine) {
-        scheduleAutoSync(150);
-      }
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
-        scheduleAutoSync(150);
-      }
-    };
-
-    const periodicSync = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
-        void runSyncForUser(authUser.id);
-      }
-    }, 10000);
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVisibility);
-
     return () => {
-      if (debounceTimer !== null) {
-        window.clearTimeout(debounceTimer);
-      }
-      window.clearInterval(periodicSync);
       unsubscribeRealtime();
-      unsubscribeLocalEdits();
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [authUser, runSyncForUser]);
 

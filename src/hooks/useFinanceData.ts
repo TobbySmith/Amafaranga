@@ -41,16 +41,9 @@ export function useFinanceData(): FinanceDataState {
         setSyncVersion((v) => v + 1);
       }
     });
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && active) {
-        setSyncVersion((v) => v + 1);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       active = false;
       unsubscribe();
-      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 

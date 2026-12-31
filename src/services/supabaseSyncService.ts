@@ -117,7 +117,6 @@ async function runCloudMutation(
 ): Promise<void> {
   const userId = await getAuthenticatedUserId();
   if (!userId || !supabase) return;
-  emitCloudStatus({ state: 'syncing' });
   const { error } = await op(userId);
   if (error) {
     emitCloudStatus({ state: 'error', message: error.message });
