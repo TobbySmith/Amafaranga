@@ -33,6 +33,17 @@ function sendUpdateStatus(payload) {
   }
 }
 
+function formatUpdaterError(err) {
+  const raw = String(err?.message || err || '');
+  if (raw.includes('404') && (raw.includes('releases.atom') || raw.includes('github.com'))) {
+    return 'GitHub Releases returned 404. Make the repository public (or configure a public releases repo) so automatic updates can download.';
+  }
+  if (raw.includes('ENOTFOUND') || raw.includes('ETIMEDOUT') || raw.includes('ECONNREFUSED')) {
+    return 'Offline or unable to reach GitHub right now. Automatic updates will retry later.';
+  }
+  return raw.split('\n')[0].slice(0, 180) || 'Could not check for updates right now.';
+}
+
 function setupAutoUpdater() {
   if (updaterConfigured || !autoUpdater || !app.isPackaged) {
     return;
@@ -80,7 +91,7 @@ function setupAutoUpdater() {
   autoUpdater.on('error', (err) => {
     sendUpdateStatus({
       state: 'error',
-      message: err?.message || 'Could not check for updates right now.',
+      message: formatUpdaterError(err),
     });
   });
 
@@ -125,7 +136,7 @@ ipcMain.handle('desktop:check-updates', async () => {
     return {
       ok: false,
       state: 'error',
-      message: err?.message || 'Unable to check GitHub Releases for updates.',
+      message: formatUpdaterError(err),
     };
   }
 });
