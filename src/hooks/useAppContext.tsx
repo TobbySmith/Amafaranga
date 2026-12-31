@@ -73,7 +73,7 @@ interface AppContextValue {
     password: string
   ) => Promise<{ needsEmailVerification: boolean }>;
   signOutSupabase: () => Promise<void>;
-  syncNow: () => Promise<void>;
+  syncNow: () => Promise<boolean>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -138,24 +138,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   }, [authUser]);
 
-  const runSyncForUser = useCallback(async (userId: string) => {
-    if (!isSupabaseConfigured || !supabase) return;
+  const runSyncForUser = useCallback(async (userId: string): Promise<boolean> => {
+    if (!isSupabaseConfigured || !supabase) return false;
     if (syncInFlightRef.current) {
       syncQueuedRef.current = true;
-      return;
+      return true;
     }
     syncInFlightRef.current = true;
     setSyncStatus('syncing');
     setSyncError(null);
+    let ok = false;
     try {
       await syncAllWithSupabase(userId);
       setSyncStatus('synced');
       setLastSyncedAt(new Date().toISOString());
+      ok = true;
     } catch (err) {
       setSyncStatus('error');
       setSyncError(
         err instanceof Error ? err.message : 'Unable to sync with Supabase.'
       );
+      ok = false;
     } finally {
       syncInFlightRef.current = false;
       if (syncQueuedRef.current) {
@@ -163,6 +166,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         void runSyncForUser(userId);
       }
     }
+    return ok;
   }, []);
 
   // Auth session initialization & listener
@@ -193,6 +197,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       });
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.access_token && supabase) {
+        supabase.realtime.setAuth(session.access_token);
+      }
       const user = session?.user;
       if (user) {
         setAuthUser({ id: user.id, email: user.email || 'Connected Account' });
@@ -229,15 +236,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
     void runSyncForUser(authUser.id);
 
-    const unsubscribeRealtime = subscribeSupabaseRealtime(authUser.id, () => {
-      setLastSyncedAt(new Date().toISOString());
-      setSyncStatus('synced');
-      setSyncError(null);
-    });
+    const unsubscribeRealtime = subscribeSupabaseRealtime(
+      authUser.id,
+      () => {
+        setLastSyncedAt(new Date().toISOString());
+        setSyncStatus('synced');
+        setSyncError(null);
+      },
+      () => {
+        scheduleAutoSync(120);
+      }
+    );
 
     const unsubscribeLocalEdits = subscribeLocalSync((topic, source) => {
       if (source === 'local' && topic === 'finance') {
-        scheduleAutoSync(400);
+        scheduleAutoSync(150);
       }
     });
 
@@ -246,12 +259,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
     const handleFocus = () => {
       if (navigator.onLine) {
-        scheduleAutoSync(200);
+        scheduleAutoSync(150);
       }
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
-        scheduleAutoSync(200);
+        scheduleAutoSync(150);
       }
     };
 
@@ -259,7 +272,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (document.visibilityState === 'visible' && navigator.onLine) {
         void runSyncForUser(authUser.id);
       }
-    }, 15000);
+    }, 10000);
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('focus', handleFocus);
@@ -322,9 +335,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     if (error) throw new Error(error.message);
   }, []);
 
-  const syncNow = useCallback(async () => {
-    if (!authUser) return;
-    await runSyncForUser(authUser.id);
+  const syncNow = useCallback(async (): Promise<boolean> => {
+    if (!authUser) return false;
+    return await runSyncForUser(authUser.id);
   }, [authUser, runSyncForUser]);
 
   const updatePreferences = useCallback((patch: Partial<AppPreferences>) => {

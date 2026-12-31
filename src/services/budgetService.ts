@@ -185,9 +185,11 @@ export async function setMonthlyCategoryLimit(params: {
   notifyLocalSync('finance');
 
   void (async () => {
-    const cat = await db.budgetCategories.get(params.categoryId);
-    if (cat) {
-      await pushBudgetCategoryToCloud(cat);
+    if (params.applyAsDefault) {
+      const cat = await db.budgetCategories.get(params.categoryId);
+      if (cat) {
+        await pushBudgetCategoryToCloud(cat);
+      }
     }
     if (savedOverride) {
       await pushMonthlyBudgetToCloud(savedOverride);

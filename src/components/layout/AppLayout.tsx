@@ -207,20 +207,38 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({
             }`}
             title={
               authUser
-                ? `Cloud Sync (${syncStatus === 'syncing' ? 'Syncing' : 'Connected'})`
+                ? `Cloud Sync (${
+                    syncStatus === 'syncing'
+                      ? 'Syncing'
+                      : syncStatus === 'error'
+                      ? 'Issue — Open Settings'
+                      : 'Connected'
+                  })`
                 : 'Cloud Sync Settings'
             }
           >
             {authUser ? (
-              <Cloud className="w-4 h-4 shrink-0 text-[#96771B] dark:text-[#D4AF37]" />
+              syncStatus === 'error' ? (
+                <CloudOff className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              ) : (
+                <Cloud className="w-4 h-4 shrink-0 text-[#96771B] dark:text-[#D4AF37]" />
+              )
             ) : (
               <CloudOff className="w-4 h-4 shrink-0 text-neutral-500" />
             )}
             {!collapsed && (
-              <span className="truncate">
+              <span
+                className={`truncate ${
+                  authUser && syncStatus === 'error'
+                    ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                    : ''
+                }`}
+              >
                 {authUser
                   ? syncStatus === 'syncing'
                     ? 'Syncing Cloud...'
+                    : syncStatus === 'error'
+                    ? 'Sync Issue — Retry'
                     : 'Cloud Sync Active'
                   : 'Connect Cloud Sync'}
               </span>

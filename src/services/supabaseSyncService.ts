@@ -86,7 +86,33 @@ function emitCloudStatus(event: CloudMutationEvent): void {
   }
 }
 
+const CLIENT_INSTANCE_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `cli_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+let activeBroadcastChannel: RealtimeChannel | null = null;
+let broadcastSubscribed = false;
+
+function broadcastDataChanged(table: string): void {
+  if (!activeBroadcastChannel || !broadcastSubscribed) return;
+  try {
+    void activeBroadcastChannel.send({
+      type: 'broadcast',
+      event: 'data-changed',
+      payload: {
+        table,
+        clientId: CLIENT_INSTANCE_ID,
+        ts: Date.now(),
+      },
+    });
+  } catch {
+    // Ignore transient broadcast send failures; DB write already succeeded
+  }
+}
+
 async function runCloudMutation(
+  table: string,
   op: (userId: string) => PromiseLike<{ error: { message: string } | null }>
 ): Promise<void> {
   const userId = await getAuthenticatedUserId();
@@ -97,6 +123,7 @@ async function runCloudMutation(
     emitCloudStatus({ state: 'error', message: error.message });
     throw new Error(error.message);
   }
+  broadcastDataChanged(table);
   emitCloudStatus({ state: 'synced', at: new Date().toISOString() });
 }
 
@@ -394,21 +421,38 @@ function mapLocalCreditorTx(userId: string, item: CreditorTransaction) {
 
 // --- Outbound Push Helpers (local Dexie already committed; errors surface to sync status) ---
 export async function pushSalaryConfigToCloud(item: SalaryConfig): Promise<void> {
-  await runCloudMutation((userId) =>
-    supabase!
+  await runCloudMutation('salary_configs', async (userId) => {
+    const existingRes = await supabase!
       .from('salary_configs')
-      .upsert(mapLocalSalary(userId, item), { onConflict: 'user_id,month_key' })
-  );
+      .select('id')
+      .eq('user_id', userId)
+      .eq('month_key', item.monthKey)
+      .maybeSingle();
+    if (existingRes.error) return existingRes;
+
+    const payload = mapLocalSalary(userId, item);
+    if (existingRes.data?.id) {
+      const { id: _ignoreId, user_id: _ignoreUid, ...patch } = payload;
+      return supabase!
+        .from('salary_configs')
+        .update(patch)
+        .eq('id', existingRes.data.id)
+        .eq('user_id', userId);
+    }
+    return supabase!
+      .from('salary_configs')
+      .upsert(payload, { onConflict: 'user_id,month_key' });
+  });
 }
 
 export async function pushIncomeToCloud(item: IncomeRecord): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('income_transactions', (userId) =>
     supabase!.from('income_transactions').upsert(mapLocalIncome(userId, item))
   );
 }
 
 export async function deleteIncomeFromCloud(localId: string): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('income_transactions', (userId) =>
     supabase!
       .from('income_transactions')
       .delete()
@@ -418,7 +462,7 @@ export async function deleteIncomeFromCloud(localId: string): Promise<void> {
 }
 
 export async function pushExpenseToCloud(item: ExpenseRecord): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('expense_transactions', (userId) =>
     supabase!.from('expense_transactions').upsert(mapLocalExpense(userId, item))
   );
 }
@@ -427,7 +471,7 @@ export async function pushExpenseBatchToCloud(
   items: ExpenseRecord[]
 ): Promise<void> {
   if (items.length === 0) return;
-  await runCloudMutation((userId) =>
+  await runCloudMutation('expense_transactions', (userId) =>
     supabase!
       .from('expense_transactions')
       .upsert(items.map((item) => mapLocalExpense(userId, item)))
@@ -435,7 +479,7 @@ export async function pushExpenseBatchToCloud(
 }
 
 export async function deleteExpenseFromCloud(localId: string): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('expense_transactions', (userId) =>
     supabase!
       .from('expense_transactions')
       .delete()
@@ -445,15 +489,49 @@ export async function deleteExpenseFromCloud(localId: string): Promise<void> {
 }
 
 export async function pushBudgetCategoryToCloud(item: BudgetCategory): Promise<void> {
-  await runCloudMutation((userId) =>
-    supabase!
+  await runCloudMutation('budget_categories', async (userId) => {
+    const existingRes = await supabase!
       .from('budget_categories')
-      .upsert(mapLocalCategory(userId, item), { onConflict: 'user_id,name' })
-  );
+      .select('id')
+      .eq('user_id', userId)
+      .eq('id', toRemoteId(userId, item.id))
+      .maybeSingle();
+    if (existingRes.error) return existingRes;
+
+    const payload = mapLocalCategory(userId, item);
+    if (existingRes.data?.id) {
+      const { id: _ignoreId, user_id: _ignoreUid, ...patch } = payload;
+      return supabase!
+        .from('budget_categories')
+        .update(patch)
+        .eq('id', existingRes.data.id)
+        .eq('user_id', userId);
+    }
+
+    const byNameRes = await supabase!
+      .from('budget_categories')
+      .select('id')
+      .eq('user_id', userId)
+      .ilike('name', item.name)
+      .maybeSingle();
+    if (byNameRes.error) return byNameRes;
+    if (byNameRes.data?.id) {
+      const { id: _ignoreId, user_id: _ignoreUid, ...patch } = payload;
+      return supabase!
+        .from('budget_categories')
+        .update(patch)
+        .eq('id', byNameRes.data.id)
+        .eq('user_id', userId);
+    }
+
+    return supabase!
+      .from('budget_categories')
+      .upsert(payload, { onConflict: 'user_id,name' });
+  });
 }
 
 export async function deleteBudgetCategoryFromCloud(localId: string): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('budget_categories', (userId) =>
     supabase!
       .from('budget_categories')
       .delete()
@@ -465,17 +543,82 @@ export async function deleteBudgetCategoryFromCloud(localId: string): Promise<vo
 export async function pushMonthlyBudgetToCloud(
   item: MonthlyBudgetOverride
 ): Promise<void> {
-  await runCloudMutation((userId) =>
-    supabase!
+  await runCloudMutation('monthly_budgets', async (userId) => {
+    const localCat = await db.budgetCategories.get(item.categoryId);
+    let remoteCategoryId = toRemoteId(userId, item.categoryId);
+
+    // Ensure remote category exists and resolve its canonical remote ID so FK never fails
+    if (localCat) {
+      const catById = await supabase!
+        .from('budget_categories')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('id', remoteCategoryId)
+        .maybeSingle();
+      if (catById.error) return catById;
+
+      if (catById.data?.id) {
+        remoteCategoryId = String(catById.data.id);
+      } else {
+        const catByName = await supabase!
+          .from('budget_categories')
+          .select('id')
+          .eq('user_id', userId)
+          .ilike('name', localCat.name)
+          .maybeSingle();
+        if (catByName.error) return catByName;
+
+        if (catByName.data?.id) {
+          remoteCategoryId = String(catByName.data.id);
+        } else {
+          const createdCat = await supabase!
+            .from('budget_categories')
+            .upsert(mapLocalCategory(userId, localCat), {
+              onConflict: 'user_id,name',
+            })
+            .select('id')
+            .maybeSingle();
+          if (createdCat.error) return createdCat;
+          if (createdCat.data?.id) {
+            remoteCategoryId = String(createdCat.data.id);
+          }
+        }
+      }
+    }
+
+    const existingOverride = await supabase!
       .from('monthly_budgets')
-      .upsert(mapLocalMonthlyBudget(userId, item), {
-        onConflict: 'user_id,month_key,category_id',
-      })
-  );
+      .select('id')
+      .eq('user_id', userId)
+      .eq('month_key', item.monthKey)
+      .eq('category_id', remoteCategoryId)
+      .maybeSingle();
+    if (existingOverride.error) return existingOverride;
+
+    const payload = {
+      ...mapLocalMonthlyBudget(userId, item),
+      category_id: remoteCategoryId,
+    };
+
+    if (existingOverride.data?.id) {
+      return supabase!
+        .from('monthly_budgets')
+        .update({
+          limit_amount: payload.limit_amount,
+          updated_at: payload.updated_at,
+        })
+        .eq('id', existingOverride.data.id)
+        .eq('user_id', userId);
+    }
+
+    return supabase!
+      .from('monthly_budgets')
+      .upsert(payload, { onConflict: 'user_id,month_key,category_id' });
+  });
 }
 
 export async function pushSavingsGoalToCloud(item: SavingsGoal): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('savings_goals', (userId) =>
     supabase!
       .from('savings_goals')
       .upsert(mapLocalSavingsGoal(userId, item), { onConflict: 'user_id,bucket_key' })
@@ -486,7 +629,7 @@ export async function pushSavingsTransactionsToCloud(
   items: SavingsTransaction[]
 ): Promise<void> {
   if (items.length === 0) return;
-  await runCloudMutation((userId) =>
+  await runCloudMutation('savings_transactions', (userId) =>
     supabase!
       .from('savings_transactions')
       .upsert(items.map((item) => mapLocalSavingsTx(userId, item)))
@@ -496,7 +639,7 @@ export async function pushSavingsTransactionsToCloud(
 export async function deleteSavingsTransactionFromCloud(
   localId: string
 ): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('savings_transactions', (userId) =>
     supabase!
       .from('savings_transactions')
       .delete()
@@ -506,13 +649,13 @@ export async function deleteSavingsTransactionFromCloud(
 }
 
 export async function pushCreditorToCloud(item: CreditorRecord): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('creditors', (userId) =>
     supabase!.from('creditors').upsert(mapLocalCreditor(userId, item))
   );
 }
 
 export async function deleteCreditorFromCloud(localId: string): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('creditors', (userId) =>
     supabase!
       .from('creditors')
       .delete()
@@ -524,7 +667,7 @@ export async function deleteCreditorFromCloud(localId: string): Promise<void> {
 export async function pushCreditorTransactionToCloud(
   item: CreditorTransaction
 ): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('creditor_transactions', (userId) =>
     supabase!
       .from('creditor_transactions')
       .upsert(mapLocalCreditorTx(userId, item))
@@ -534,7 +677,7 @@ export async function pushCreditorTransactionToCloud(
 export async function deleteCreditorTransactionFromCloud(
   localId: string
 ): Promise<void> {
-  await runCloudMutation((userId) =>
+  await runCloudMutation('creditor_transactions', (userId) =>
     supabase!
       .from('creditor_transactions')
       .delete()
@@ -544,16 +687,19 @@ export async function deleteCreditorTransactionFromCloud(
 }
 
 export async function pushPreferencesToCloud(prefs: AppPreferences): Promise<void> {
-  await runCloudMutation((userId) =>
-    supabase!.from('user_preferences').upsert({
-      user_id: userId,
-      theme: prefs.theme,
-      currency: prefs.currency,
-      budget_warning_threshold: prefs.budgetWarningThreshold,
-      budget_alerts_enabled: prefs.budgetAlertsEnabled,
-      budget_exceed_alerts_enabled: prefs.budgetExceedAlertsEnabled,
-      updated_at: new Date().toISOString(),
-    })
+  await runCloudMutation('user_preferences', (userId) =>
+    supabase!.from('user_preferences').upsert(
+      {
+        user_id: userId,
+        theme: prefs.theme,
+        currency: prefs.currency,
+        budget_warning_threshold: prefs.budgetWarningThreshold,
+        budget_alerts_enabled: prefs.budgetAlertsEnabled,
+        budget_exceed_alerts_enabled: prefs.budgetExceedAlertsEnabled,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    )
   );
 }
 
@@ -675,26 +821,41 @@ export async function syncAllWithSupabase(userId: string): Promise<void> {
     if (error) throw new Error(error.message);
   }
 
-  // 2. Merge Budget Categories (match by id or lowercase name so defaults merge cleanly)
+  let pushedAnything = false;
+
+  // 2. Merge Budget Categories by lowercase name (keeping canonical remote IDs so FKs stay valid)
   const catsToLocal: BudgetCategory[] = [];
   const catsToPush: BudgetCategory[] = [];
+  const catIdsToDeleteLocally: string[] = [];
+  const localCatIdRemap = new Map<string, string>();
   const localCatByName = new Map(
     localCats.map((c) => [c.name.toLowerCase(), c])
   );
   const remoteCatByName = new Map(
     remoteCats.map((c) => [c.name.toLowerCase(), c])
   );
+
   for (const rem of remoteCats) {
     const loc = localCatByName.get(rem.name.toLowerCase());
+    if (loc && loc.id !== rem.id) {
+      localCatIdRemap.set(loc.id, rem.id);
+      catIdsToDeleteLocally.push(loc.id);
+    }
     if (!loc || rem.updatedAt > loc.updatedAt) {
       catsToLocal.push(rem);
     }
   }
   for (const loc of localCats) {
     const rem = remoteCatByName.get(loc.name.toLowerCase());
-    if (!rem || (loc.monthlyLimit > 0 && loc.updatedAt > rem.updatedAt)) {
+    if (!rem) {
       catsToPush.push(loc);
+    } else if (loc.updatedAt > rem.updatedAt) {
+      // Preserve remote primary key ID to prevent monthly_budgets FK collisions
+      catsToPush.push({ ...loc, id: rem.id });
     }
+  }
+  if (catIdsToDeleteLocally.length > 0) {
+    await db.budgetCategories.bulkDelete(catIdsToDeleteLocally);
   }
   if (catsToLocal.length > 0) await db.budgetCategories.bulkPut(catsToLocal);
   if (catsToPush.length > 0) {
@@ -704,9 +865,26 @@ export async function syncAllWithSupabase(userId: string): Promise<void> {
         onConflict: 'user_id,name',
       });
     if (error) throw new Error(error.message);
+    pushedAnything = true;
   }
 
-  // Helper for LWW merge by id
+  // Normalize any local monthly_budgets pointing to a remapped category ID
+  let normalizedLocalBudgets = localBudgets;
+  if (localCatIdRemap.size > 0) {
+    const remappedRows: MonthlyBudgetOverride[] = [];
+    normalizedLocalBudgets = localBudgets.map((b) => {
+      const nextCatId = localCatIdRemap.get(b.categoryId);
+      if (!nextCatId) return b;
+      const updated = { ...b, categoryId: nextCatId };
+      remappedRows.push(updated);
+      return updated;
+    });
+    if (remappedRows.length > 0) {
+      await db.monthlyBudgets.bulkPut(remappedRows);
+    }
+  }
+
+  // Helper for LWW merge by ID
   async function mergeTable<T extends { id: string; updatedAt: string }>(
     localRows: T[],
     remoteRows: T[],
@@ -735,21 +913,119 @@ export async function syncAllWithSupabase(userId: string): Promise<void> {
     if (toPush.length > 0) {
       const { error } = await pushRemote(toPush);
       if (error) throw new Error(error.message);
+      pushedAnything = true;
     }
   }
 
+  // 3. Merge salary_configs by natural unique key (monthKey) and deduplicate stale local duplicates
+  const mergeSalaryConfigs = async () => {
+    const localByMonth = new Map<string, SalaryConfig>();
+    const duplicateLocalIds: string[] = [];
+    for (const loc of localSalaries) {
+      const prev = localByMonth.get(loc.monthKey);
+      if (!prev) {
+        localByMonth.set(loc.monthKey, loc);
+      } else if (loc.updatedAt >= prev.updatedAt) {
+        duplicateLocalIds.push(prev.id);
+        localByMonth.set(loc.monthKey, loc);
+      } else {
+        duplicateLocalIds.push(loc.id);
+      }
+    }
+    const remoteByMonth = new Map(remoteSalaries.map((r) => [r.monthKey, r]));
+    const toLocal: SalaryConfig[] = [];
+    const toPush: SalaryConfig[] = [];
+
+    for (const rem of remoteSalaries) {
+      const loc = localByMonth.get(rem.monthKey);
+      if (!loc || rem.updatedAt > loc.updatedAt) {
+        if (loc && loc.id !== rem.id) duplicateLocalIds.push(loc.id);
+        toLocal.push(rem);
+      }
+    }
+    for (const loc of localByMonth.values()) {
+      const rem = remoteByMonth.get(loc.monthKey);
+      if (!rem) {
+        toPush.push(loc);
+      } else if (loc.updatedAt > rem.updatedAt) {
+        // Keep remote ID to avoid primary-key conflict on unique (user_id, month_key)
+        if (loc.id !== rem.id) duplicateLocalIds.push(loc.id);
+        const canonical: SalaryConfig = { ...loc, id: rem.id };
+        toLocal.push(canonical);
+        toPush.push(canonical);
+      }
+    }
+    if (duplicateLocalIds.length > 0) {
+      await db.salaryConfigs.bulkDelete(Array.from(new Set(duplicateLocalIds)));
+    }
+    if (toLocal.length > 0) await db.salaryConfigs.bulkPut(toLocal);
+    if (toPush.length > 0) {
+      const { error } = await supabase!
+        .from('salary_configs')
+        .upsert(toPush.map((r) => mapLocalSalary(userId, r)), {
+          onConflict: 'user_id,month_key',
+        });
+      if (error) throw new Error(error.message);
+      pushedAnything = true;
+    }
+  };
+
+  // 4. Merge monthly_budgets by natural unique key (monthKey + categoryId) and deduplicate
+  const mergeMonthlyBudgets = async () => {
+    const keyOf = (b: MonthlyBudgetOverride) => `${b.monthKey}::${b.categoryId}`;
+    const localByKey = new Map<string, MonthlyBudgetOverride>();
+    const duplicateLocalIds: string[] = [];
+    for (const loc of normalizedLocalBudgets) {
+      const k = keyOf(loc);
+      const prev = localByKey.get(k);
+      if (!prev) {
+        localByKey.set(k, loc);
+      } else if (loc.updatedAt >= prev.updatedAt) {
+        duplicateLocalIds.push(prev.id);
+        localByKey.set(k, loc);
+      } else {
+        duplicateLocalIds.push(loc.id);
+      }
+    }
+    const remoteByKey = new Map(remoteBudgets.map((r) => [keyOf(r), r]));
+    const toLocal: MonthlyBudgetOverride[] = [];
+    const toPush: MonthlyBudgetOverride[] = [];
+
+    for (const rem of remoteBudgets) {
+      const loc = localByKey.get(keyOf(rem));
+      if (!loc || rem.updatedAt > loc.updatedAt) {
+        if (loc && loc.id !== rem.id) duplicateLocalIds.push(loc.id);
+        toLocal.push(rem);
+      }
+    }
+    for (const loc of localByKey.values()) {
+      const rem = remoteByKey.get(keyOf(loc));
+      if (!rem) {
+        toPush.push(loc);
+      } else if (loc.updatedAt > rem.updatedAt) {
+        if (loc.id !== rem.id) duplicateLocalIds.push(loc.id);
+        const canonical: MonthlyBudgetOverride = { ...loc, id: rem.id };
+        toLocal.push(canonical);
+        toPush.push(canonical);
+      }
+    }
+    if (duplicateLocalIds.length > 0) {
+      await db.monthlyBudgets.bulkDelete(Array.from(new Set(duplicateLocalIds)));
+    }
+    if (toLocal.length > 0) await db.monthlyBudgets.bulkPut(toLocal);
+    if (toPush.length > 0) {
+      const { error } = await supabase!
+        .from('monthly_budgets')
+        .upsert(toPush.map((r) => mapLocalMonthlyBudget(userId, r)), {
+          onConflict: 'user_id,month_key,category_id',
+        });
+      if (error) throw new Error(error.message);
+      pushedAnything = true;
+    }
+  };
+
   await Promise.all([
-    mergeTable(
-      localSalaries,
-      remoteSalaries,
-      (rows) => db.salaryConfigs.bulkPut(rows),
-      async (rows) =>
-        await supabase!
-          .from('salary_configs')
-          .upsert(rows.map((r) => mapLocalSalary(userId, r)), {
-            onConflict: 'user_id,month_key',
-          })
-    ),
+    mergeSalaryConfigs(),
     mergeTable(
       localIncome,
       remoteIncome,
@@ -768,17 +1044,7 @@ export async function syncAllWithSupabase(userId: string): Promise<void> {
           .from('expense_transactions')
           .upsert(rows.map((r) => mapLocalExpense(userId, r)))
     ),
-    mergeTable(
-      localBudgets,
-      remoteBudgets,
-      (rows) => db.monthlyBudgets.bulkPut(rows),
-      async (rows) =>
-        await supabase!
-          .from('monthly_budgets')
-          .upsert(rows.map((r) => mapLocalMonthlyBudget(userId, r)), {
-            onConflict: 'user_id,month_key,category_id',
-          })
-    ),
+    mergeMonthlyBudgets(),
     mergeTable(
       localSavings,
       remoteSavings,
@@ -857,6 +1123,10 @@ export async function syncAllWithSupabase(userId: string): Promise<void> {
     notifyLocalSync('preferences', 'remote');
   }
 
+  if (pushedAnything || goalsToPush.length > 0) {
+    broadcastDataChanged('all');
+  }
+
   notifyLocalSync('finance', 'remote');
 }
 
@@ -866,12 +1136,22 @@ export async function syncCurrentUserIfSignedIn(): Promise<void> {
   await syncAllWithSupabase(userId);
 }
 
-// --- Real-Time Postgres Changes Subscription ---
+// --- Real-Time Broadcast + Postgres Changes Subscription ---
 export function subscribeSupabaseRealtime(
   userId: string,
-  onSyncEvent?: () => void
+  onSyncEvent?: () => void,
+  onRemoteBroadcast?: () => void
 ): () => void {
   if (!isSupabaseConfigured || !supabase) return () => {};
+
+  const client = supabase;
+
+  // Ensure the Realtime WebSocket uses the current live access token
+  void client.auth.getSession().then(({ data }) => {
+    if (data.session?.access_token) {
+      client.realtime.setAuth(data.session.access_token);
+    }
+  });
 
   const handleChange = async (
     table: string,
@@ -880,6 +1160,9 @@ export function subscribeSupabaseRealtime(
     oldRow: Record<string, unknown>
   ) => {
     try {
+      if (eventType !== 'DELETE' && newRow.user_id && String(newRow.user_id) !== userId) {
+        return;
+      }
       if (eventType === 'DELETE') {
         const rawId = String(oldRow.id ?? '');
         if (!rawId) return;
@@ -900,15 +1183,43 @@ export function subscribeSupabaseRealtime(
           await db.creditorTransactions.delete(localId);
       } else {
         if (table === 'salary_configs') {
-          await db.salaryConfigs.put(mapRemoteSalary(userId, newRow));
+          const mapped = mapRemoteSalary(userId, newRow);
+          const dupes = await db.salaryConfigs
+            .where('monthKey')
+            .equals(mapped.monthKey)
+            .toArray();
+          const staleIds = dupes
+            .filter((d) => d.id !== mapped.id)
+            .map((d) => d.id);
+          if (staleIds.length > 0) await db.salaryConfigs.bulkDelete(staleIds);
+          await db.salaryConfigs.put(mapped);
         } else if (table === 'income_transactions') {
           await db.incomeTransactions.put(mapRemoteIncome(userId, newRow));
         } else if (table === 'expense_transactions') {
           await db.expenseTransactions.put(mapRemoteExpense(userId, newRow));
         } else if (table === 'budget_categories') {
-          await db.budgetCategories.put(mapRemoteCategory(userId, newRow));
+          const mapped = mapRemoteCategory(userId, newRow);
+          const existing = await db.budgetCategories.toArray();
+          const stale = existing.filter(
+            (c) =>
+              c.id !== mapped.id &&
+              c.name.toLowerCase() === mapped.name.toLowerCase()
+          );
+          if (stale.length > 0) {
+            await db.budgetCategories.bulkDelete(stale.map((c) => c.id));
+          }
+          await db.budgetCategories.put(mapped);
         } else if (table === 'monthly_budgets') {
-          await db.monthlyBudgets.put(mapRemoteMonthlyBudget(userId, newRow));
+          const mapped = mapRemoteMonthlyBudget(userId, newRow);
+          const dupes = await db.monthlyBudgets
+            .where('[monthKey+categoryId]')
+            .equals([mapped.monthKey, mapped.categoryId])
+            .toArray();
+          const staleIds = dupes
+            .filter((d) => d.id !== mapped.id)
+            .map((d) => d.id);
+          if (staleIds.length > 0) await db.monthlyBudgets.bulkDelete(staleIds);
+          await db.monthlyBudgets.put(mapped);
         } else if (table === 'savings_goals') {
           await db.savingsGoals.put(mapRemoteSavingsGoal(newRow));
         } else if (table === 'savings_transactions') {
@@ -949,6 +1260,29 @@ export function subscribeSupabaseRealtime(
     }
   };
 
+  // Dedicated Broadcast channel (instant cross-device fan-out, independent of publication config)
+  const broadcastCh = client.channel(`amafaranga-rt-${userId}`, {
+    config: { broadcast: { self: false, ack: false } },
+  });
+  broadcastCh.on('broadcast', { event: 'data-changed' }, ({ payload }) => {
+    const sender = (payload as { clientId?: string } | null)?.clientId;
+    if (sender && sender === CLIENT_INSTANCE_ID) return;
+    onRemoteBroadcast?.();
+  });
+  broadcastCh.subscribe((status) => {
+    if (status === 'SUBSCRIBED') {
+      activeBroadcastChannel = broadcastCh;
+      broadcastSubscribed = true;
+      emitCloudStatus({ state: 'synced', at: new Date().toISOString() });
+    } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      if (activeBroadcastChannel === broadcastCh) {
+        activeBroadcastChannel = null;
+        broadcastSubscribed = false;
+      }
+    }
+  });
+
+  // Postgres Changes channel (catches edits from Supabase SQL Editor, Android, or other clients)
   const tables = [
     'salary_configs',
     'income_transactions',
@@ -962,15 +1296,14 @@ export function subscribeSupabaseRealtime(
     'user_preferences',
   ];
 
-  let channel: RealtimeChannel = supabase.channel(`amafaranga-sync-${userId}`);
+  let pgChannel: RealtimeChannel = client.channel(`amafaranga-pg-${userId}`);
   for (const table of tables) {
-    channel = channel.on(
+    pgChannel = pgChannel.on(
       'postgres_changes',
       {
         event: '*',
         schema: 'public',
         table,
-        filter: `user_id=eq.${userId}`,
       },
       (payload) => {
         void handleChange(
@@ -983,18 +1316,20 @@ export function subscribeSupabaseRealtime(
     );
   }
 
-  channel.subscribe((status) => {
+  pgChannel.subscribe((status) => {
     if (status === 'SUBSCRIBED') {
       emitCloudStatus({ state: 'synced', at: new Date().toISOString() });
     } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-      emitCloudStatus({
-        state: 'error',
-        message: 'Realtime connection interrupted. Auto-sync will retry.',
-      });
+      console.warn('Supabase postgres_changes channel status:', status);
     }
   });
 
   return () => {
-    void supabase?.removeChannel(channel);
+    if (activeBroadcastChannel === broadcastCh) {
+      activeBroadcastChannel = null;
+      broadcastSubscribed = false;
+    }
+    void client.removeChannel(broadcastCh);
+    void client.removeChannel(pgChannel);
   };
 }

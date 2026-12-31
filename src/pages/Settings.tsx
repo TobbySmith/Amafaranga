@@ -354,8 +354,15 @@ export const Settings: React.FC = () => {
                   type="button"
                   disabled={syncStatus === 'syncing'}
                   onClick={async () => {
-                    await syncNow();
-                    notify('success', 'Cloud sync completed.');
+                    const ok = await syncNow();
+                    if (ok) {
+                      notify('success', 'Cloud sync completed.');
+                    } else {
+                      notify(
+                        'error',
+                        syncError || 'Cloud sync failed. Check your connection and try again.'
+                      );
+                    }
                   }}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#C19F33] text-black text-xs font-semibold cursor-pointer transition-colors disabled:opacity-60"
                 >

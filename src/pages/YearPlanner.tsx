@@ -785,6 +785,8 @@ export const YearPlanner: React.FC = () => {
             {authUser
               ? syncStatus === 'syncing'
                 ? ' and sync to cloud...'
+                : syncStatus === 'error'
+                ? ' locally (cloud sync paused — check Settings).'
                 : ' and sync across your devices.'
               : ' to this device.'}
             {savingLabel ? (
