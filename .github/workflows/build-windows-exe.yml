@@ -84,6 +84,22 @@ jobs:
           if (-not (Test-Path windows-desktop/release/latest.yml)) {
             throw 'Missing windows-desktop/release/latest.yml required for auto-updates.'
           }
+          $yml = Get-Content windows-desktop/release/latest.yml -Raw
+          if ($yml -match 'url:\s*(.+)') {
+            $expected = $Matches[1].Trim()
+            if ($expected -match '\s') {
+              throw "Installer filename in latest.yml contains spaces ($expected), which GitHub Releases will rename and break auto-update."
+            }
+            if (-not (Test-Path "windows-desktop/release/$expected")) {
+              throw "latest.yml references $expected, but windows-desktop/release/$expected does not exist."
+            }
+            if (-not (Test-Path "windows-desktop/release/$expected.blockmap")) {
+              throw "Missing blockmap file windows-desktop/release/$expected.blockmap."
+            }
+            Write-Host "Verified auto-update asset matches latest.yml: $expected"
+          } else {
+            throw 'Could not find url field in windows-desktop/release/latest.yml.'
+          }
 
       - name: Upload Windows EXE workflow artifacts
         uses: actions/upload-artifact@v4
