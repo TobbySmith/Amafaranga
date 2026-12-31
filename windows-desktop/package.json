@@ -11,6 +11,9 @@
     "dist:win": "npm run prepare:bundle && electron-builder --win nsis portable --x64 --publish never",
     "start": "npm run prepare:bundle && electron ."
   },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
   "devDependencies": {
     "electron": "^35.1.5",
     "electron-builder": "^26.0.12"

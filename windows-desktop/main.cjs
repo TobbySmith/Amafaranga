@@ -1,17 +1,142 @@
-const { app, BrowserWindow, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
 const { spawn } = require('child_process');
 const http = require('http');
 const net = require('net');
 const path = require('path');
 
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch {
+  autoUpdater = null;
+}
+
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'statistics.gov.rw',
   'www.bnr.rw',
   'www.imf.org',
+  'github.com',
 ]);
 
 let mainWindow = null;
 let serverProcess = null;
+let lastUpdateStatus = { state: 'idle', currentVersion: app.getVersion() };
+let updaterConfigured = false;
+
+function sendUpdateStatus(payload) {
+  lastUpdateStatus = {
+    currentVersion: app.getVersion(),
+    ...payload,
+  };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop:update-status', lastUpdateStatus);
+  }
+}
+
+function setupAutoUpdater() {
+  if (updaterConfigured || !autoUpdater || !app.isPackaged) {
+    return;
+  }
+  updaterConfigured = true;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowDowngrade = false;
+
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdateStatus({ state: 'checking', message: 'Checking for updates...' });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdateStatus({
+      state: 'available',
+      version: info?.version || '',
+      message: `Downloading update v${info?.version || 'latest'}...`,
+    });
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    sendUpdateStatus({
+      state: 'up-to-date',
+      message: `Up to date (v${app.getVersion()})`,
+    });
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    sendUpdateStatus({
+      state: 'downloading',
+      percent: Math.round(progress?.percent || 0),
+      message: `Downloading update (${Math.round(progress?.percent || 0)}%)...`,
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdateStatus({
+      state: 'downloaded',
+      version: info?.version || '',
+      message: `Update v${info?.version || 'new'} is ready to install.`,
+    });
+  });
+
+  autoUpdater.on('error', (err) => {
+    sendUpdateStatus({
+      state: 'error',
+      message: err?.message || 'Could not check for updates right now.',
+    });
+  });
+
+  // Check shortly after startup, then every 30 minutes automatically
+  setTimeout(() => {
+    void autoUpdater.checkForUpdates().catch(() => {});
+  }, 5000);
+
+  setInterval(() => {
+    void autoUpdater.checkForUpdates().catch(() => {});
+  }, 30 * 60 * 1000);
+}
+
+ipcMain.handle('desktop:get-version', () => app.getVersion());
+
+ipcMain.handle('desktop:check-updates', async () => {
+  if (!app.isPackaged) {
+    return {
+      ok: false,
+      state: 'dev',
+      message: 'Auto-updates run in the installed Windows app.',
+    };
+  }
+  if (!autoUpdater) {
+    return {
+      ok: false,
+      state: 'error',
+      message: 'Updater module is unavailable in this build.',
+    };
+  }
+  if (process.env.PORTABLE_EXECUTABLE_FILE) {
+    return {
+      ok: false,
+      state: 'portable',
+      message: 'Install the Setup EXE once to enable silent automatic updates.',
+    };
+  }
+  try {
+    await autoUpdater.checkForUpdates();
+    return { ok: true, ...lastUpdateStatus };
+  } catch (err) {
+    return {
+      ok: false,
+      state: 'error',
+      message: err?.message || 'Unable to check GitHub Releases for updates.',
+    };
+  }
+});
+
+ipcMain.on('desktop:install-update', () => {
+  if (autoUpdater && app.isPackaged && lastUpdateStatus.state === 'downloaded') {
+    setImmediate(() => {
+      autoUpdater.quitAndInstall(false, true);
+    });
+  }
+});
 
 function isSafeExternalUrl(rawUrl) {
   try {
@@ -162,6 +287,7 @@ async function createWindow() {
   }
 
   await mainWindow.loadURL(baseUrl);
+  setupAutoUpdater();
 
   mainWindow.on('closed', () => {
     mainWindow = null;

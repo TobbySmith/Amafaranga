@@ -29,6 +29,7 @@ import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import type { NavRoute } from '../../types/finance';
 import { formatMonthLabel } from '../../utils/formatters';
 import { ExpenseFormModal } from '../forms/ExpenseFormModal';
+import { DesktopUpdateBanner } from './DesktopUpdateBanner';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface NavItem {
@@ -505,6 +506,8 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({
           <span>Offline Mode</span>
         </div>
       )}
+
+      <DesktopUpdateBanner />
 
       <ExpenseFormModal
         open={quickAddExpenseOpen}

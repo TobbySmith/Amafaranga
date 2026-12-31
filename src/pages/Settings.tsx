@@ -17,6 +17,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { PWAInstallButton } from '../components/layout/PWAInstallButton';
+import { DesktopUpdatesCard } from '../components/settings/DesktopUpdatesCard';
 import {
   clearAllFinancialData,
   exportBackupJson,
@@ -472,6 +473,9 @@ export const Settings: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* Windows Desktop Auto-Updates (shown inside Desktop EXE only) */}
+      <DesktopUpdatesCard />
 
       {/* Appearance & Currency */}
       <section className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 p-6 space-y-5">

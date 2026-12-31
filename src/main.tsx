@@ -23,8 +23,11 @@ if (isDesktopApp) {
   }
 } else {
   // Register Service Worker for offline PWA caching and automatic installed-app updates
-  registerSW({
+  const updateSW = registerSW({
     immediate: true,
+    onNeedRefresh() {
+      void updateSW(true);
+    },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
       const checkUpdate = () => {
@@ -34,7 +37,7 @@ if (isDesktopApp) {
       };
       window.addEventListener('focus', checkUpdate);
       window.addEventListener('online', checkUpdate);
-      window.setInterval(checkUpdate, 60 * 60 * 1000);
+      window.setInterval(checkUpdate, 15 * 60 * 1000);
     },
   });
 }
