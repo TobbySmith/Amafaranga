@@ -12,6 +12,7 @@ import { Salary } from './pages/Salary';
 import { Savings } from './pages/Savings';
 import { Settings } from './pages/Settings';
 import { Transactions } from './pages/Transactions';
+import { YearPlanner } from './pages/YearPlanner';
 
 const ActiveRouteView: React.FC = () => {
   const { route, isLocked } = useApp();
@@ -22,6 +23,9 @@ const ActiveRouteView: React.FC = () => {
 
   let page: React.ReactNode;
   switch (route) {
+    case 'year-planner':
+      page = <YearPlanner />;
+      break;
     case 'salary':
       page = <Salary />;
       break;

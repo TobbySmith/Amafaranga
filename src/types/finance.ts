@@ -1,5 +1,6 @@
 export type NavRoute =
   | 'dashboard'
+  | 'year-planner'
   | 'salary'
   | 'budget'
   | 'expenses'

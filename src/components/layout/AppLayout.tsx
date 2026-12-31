@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowLeftRight,
   Banknote,
+  CalendarRange,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -39,6 +40,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', group: 'overview', icon: LayoutDashboard },
+  { id: 'year-planner', label: 'Year Planner', group: 'overview', icon: CalendarRange },
   { id: 'expenses', label: 'Expenses', group: 'overview', icon: Receipt },
   { id: 'budget', label: 'Budget', group: 'overview', icon: Wallet },
   { id: 'transactions', label: 'Transactions', group: 'overview', icon: ArrowLeftRight },
