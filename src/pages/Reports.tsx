@@ -14,6 +14,7 @@ import { CustomChartTooltip } from '../components/charts/ChartTooltip';
 import { useApp } from '../hooks/useAppContext';
 import {
   buildMonthlySeries,
+  calculateAnnualPlanSummary,
   calculateBudgetUtilization,
   calculatePeriodSummary,
   filterByDateRange,
@@ -135,6 +136,26 @@ export const Reports: React.FC = () => {
         { income: 0, expenses: 0, savings: 0, balance: 0 }
       ),
     [annualSeries]
+  );
+
+  const annualPlan = useMemo(
+    () =>
+      calculateAnnualPlanSummary({
+        year: selectedYear,
+        salaryConfigs: finance.salaryConfigs,
+        budgetCategories: finance.budgetCategories,
+        monthlyBudgets: finance.monthlyBudgets,
+        incomeTransactions: finance.incomeTransactions,
+        expenseTransactions: finance.expenseTransactions,
+      }),
+    [
+      selectedYear,
+      finance.salaryConfigs,
+      finance.budgetCategories,
+      finance.monthlyBudgets,
+      finance.incomeTransactions,
+      finance.expenseTransactions,
+    ]
   );
 
   const goalMap = useMemo(
@@ -732,6 +753,43 @@ export const Reports: React.FC = () => {
               <FileText className="w-3.5 h-3.5 text-[#96771B] dark:text-[#D4AF37]" />
               <span>Download PDF</span>
             </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className="rounded-2xl bg-[#FFFDF7] dark:bg-black border border-[#EAE4D3] dark:border-[#242424] p-4">
+              <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                Planned Annual Income (Earned)
+              </p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37]">
+                {formatCurrency(annualPlan.plannedAnnualIncomeEarned, preferences.currency)}
+              </p>
+              <p className="mt-0.5 text-[11px] text-neutral-500 font-mono tabular-nums">
+                {formatCurrency(annualPlan.avgMonthlyEarned, preferences.currency)}/mo avg ({annualPlan.monthsWithIncome} mo)
+              </p>
+            </div>
+            <div className="rounded-2xl bg-[#FFFDF7] dark:bg-black border border-[#EAE4D3] dark:border-[#242424] p-4">
+              <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                Planned Annual Budget
+              </p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111111] dark:text-white">
+                {formatCurrency(annualPlan.plannedAnnualBudget, preferences.currency)}
+              </p>
+              <p className="mt-0.5 text-[11px] text-neutral-500 font-mono tabular-nums">
+                {formatCurrency(annualPlan.avgMonthlyPlannedBudget, preferences.currency)}/mo avg · Spent:{' '}
+                {formatCurrency(annualPlan.actualExpensesYtd, preferences.currency)}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-[#FFFDF7] dark:bg-black border border-[#EAE4D3] dark:border-[#242424] p-4">
+              <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                Projected Annual Balance
+              </p>
+              <p className="mt-1 text-lg font-bold font-mono tabular-nums text-[#111111] dark:text-white">
+                {formatCurrency(annualPlan.plannedAnnualBalanceEarned, preferences.currency)}
+              </p>
+              <p className="mt-0.5 text-[11px] text-neutral-500">
+                Earned annual projection minus budget
+              </p>
+            </div>
           </div>
 
           <div className="h-[280px] w-full">

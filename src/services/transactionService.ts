@@ -17,20 +17,7 @@ import {
   isValidDateString,
 } from '../utils/formatters';
 import { notifyLocalSync } from '../utils/syncChannel';
-import {
-  deleteCreditorFromCloud,
-  deleteCreditorTransactionFromCloud,
-  deleteExpenseFromCloud,
-  deleteIncomeFromCloud,
-  deleteSavingsTransactionFromCloud,
-  pushCreditorToCloud,
-  pushCreditorTransactionToCloud,
-  pushExpenseToCloud,
-  pushIncomeToCloud,
-  pushSalaryConfigToCloud,
-  pushSavingsGoalToCloud,
-  pushSavingsTransactionsToCloud,
-} from './supabaseSyncService';
+import { queueCloudDelete } from './supabaseSyncService';
 
 function assertPositiveAmount(amount: number, label = 'Amount'): void {
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -81,9 +68,6 @@ export async function upsertSalaryConfig(input: {
     };
     await db.salaryConfigs.put(updated);
     notifyLocalSync('finance');
-    void pushSalaryConfigToCloud(updated).catch((err) =>
-      console.warn('Cloud salary sync skipped:', err)
-    );
     return updated;
   }
 
@@ -97,9 +81,6 @@ export async function upsertSalaryConfig(input: {
   };
   await db.salaryConfigs.add(created);
   notifyLocalSync('finance');
-  void pushSalaryConfigToCloud(created).catch((err) =>
-    console.warn('Cloud salary sync skipped:', err)
-  );
   return created;
 }
 
@@ -132,9 +113,6 @@ export async function addIncome(input: {
   };
   await db.incomeTransactions.add(record);
   notifyLocalSync('finance');
-  void pushIncomeToCloud(record).catch((err) =>
-    console.warn('Cloud income sync skipped:', err)
-  );
   return record;
 }
 
@@ -160,17 +138,12 @@ export async function updateIncome(
 
   await db.incomeTransactions.put(next);
   notifyLocalSync('finance');
-  void pushIncomeToCloud(next).catch((err) =>
-    console.warn('Cloud income update sync skipped:', err)
-  );
 }
 
 export async function deleteIncome(id: string): Promise<void> {
   await db.incomeTransactions.delete(id);
+  queueCloudDelete('income_transactions', id);
   notifyLocalSync('finance');
-  void deleteIncomeFromCloud(id).catch((err) =>
-    console.warn('Cloud income delete sync skipped:', err)
-  );
 }
 
 // --- Expense Transactions ---
@@ -202,9 +175,6 @@ export async function addExpense(input: {
   };
   await db.expenseTransactions.add(record);
   notifyLocalSync('finance');
-  void pushExpenseToCloud(record).catch((err) =>
-    console.warn('Cloud expense sync skipped:', err)
-  );
   return record;
 }
 
@@ -231,17 +201,12 @@ export async function updateExpense(
 
   await db.expenseTransactions.put(next);
   notifyLocalSync('finance');
-  void pushExpenseToCloud(next).catch((err) =>
-    console.warn('Cloud expense update sync skipped:', err)
-  );
 }
 
 export async function deleteExpense(id: string): Promise<void> {
   await db.expenseTransactions.delete(id);
+  queueCloudDelete('expense_transactions', id);
   notifyLocalSync('finance');
-  void deleteExpenseFromCloud(id).catch((err) =>
-    console.warn('Cloud expense delete sync skipped:', err)
-  );
 }
 
 // --- Unified Savings & 3-Split Transactions ---
@@ -266,9 +231,6 @@ export async function updateSavingsGoal(
   }
   await db.savingsGoals.put(next);
   notifyLocalSync('finance');
-  void pushSavingsGoalToCloud(next).catch((err) =>
-    console.warn('Cloud savings goal sync skipped:', err)
-  );
 }
 
 export async function addSavingsTransaction(input: {
@@ -312,9 +274,6 @@ export async function addSavingsTransaction(input: {
   };
   await db.savingsTransactions.add(tx);
   notifyLocalSync('finance');
-  void pushSavingsTransactionsToCloud([tx]).catch((err) =>
-    console.warn('Cloud savings tx sync skipped:', err)
-  );
   return tx;
 }
 
@@ -372,9 +331,6 @@ export async function addSplitSavingsContribution(input: {
 
   await db.savingsTransactions.bulkAdd(created);
   notifyLocalSync('finance');
-  void pushSavingsTransactionsToCloud(created).catch((err) =>
-    console.warn('Cloud split savings sync skipped:', err)
-  );
   return created;
 }
 
@@ -396,17 +352,12 @@ export async function updateSavingsTransaction(
   assertValidDate(next.date);
   await db.savingsTransactions.put(next);
   notifyLocalSync('finance');
-  void pushSavingsTransactionsToCloud([next]).catch((err) =>
-    console.warn('Cloud savings update sync skipped:', err)
-  );
 }
 
 export async function deleteSavingsTransaction(id: string): Promise<void> {
   await db.savingsTransactions.delete(id);
+  queueCloudDelete('savings_transactions', id);
   notifyLocalSync('finance');
-  void deleteSavingsTransactionFromCloud(id).catch((err) =>
-    console.warn('Cloud savings delete sync skipped:', err)
-  );
 }
 
 // --- Creditors & Debt Management ---
@@ -450,9 +401,6 @@ export async function addCreditor(input: {
 
   await db.creditors.add(record);
   notifyLocalSync('finance');
-  void pushCreditorToCloud(record).catch((err) =>
-    console.warn('Cloud creditor sync skipped:', err)
-  );
   return record;
 }
 
@@ -487,9 +435,6 @@ export async function updateCreditor(
 
   await db.creditors.put(next);
   notifyLocalSync('finance');
-  void pushCreditorToCloud(next).catch((err) =>
-    console.warn('Cloud creditor update sync skipped:', err)
-  );
 }
 
 export async function deleteCreditor(id: string): Promise<void> {
@@ -505,15 +450,11 @@ export async function deleteCreditor(id: string): Promise<void> {
     await db.creditors.delete(id);
   });
 
-  notifyLocalSync('finance');
   for (const tx of linkedTxs) {
-    void deleteCreditorTransactionFromCloud(tx.id).catch((err) =>
-      console.warn('Cloud creditor tx delete sync skipped:', err)
-    );
+    queueCloudDelete('creditor_transactions', tx.id);
   }
-  void deleteCreditorFromCloud(id).catch((err) =>
-    console.warn('Cloud creditor delete sync skipped:', err)
-  );
+  queueCloudDelete('creditors', id);
+  notifyLocalSync('finance');
 }
 
 export async function addCreditorTransaction(input: {
@@ -565,9 +506,6 @@ export async function addCreditorTransaction(input: {
 
   await db.creditorTransactions.add(record);
   notifyLocalSync('finance');
-  void pushCreditorTransactionToCloud(record).catch((err) =>
-    console.warn('Cloud creditor tx sync skipped:', err)
-  );
   return record;
 }
 
@@ -576,10 +514,8 @@ export async function deleteCreditorTransaction(id: string): Promise<void> {
   if (!existing) return;
 
   await db.creditorTransactions.delete(id);
+  queueCloudDelete('creditor_transactions', id);
   notifyLocalSync('finance');
-  void deleteCreditorTransactionFromCloud(id).catch((err) =>
-    console.warn('Cloud creditor tx delete sync skipped:', err)
-  );
 
   if (existing.linkedExpenseId) {
     await deleteExpense(existing.linkedExpenseId);

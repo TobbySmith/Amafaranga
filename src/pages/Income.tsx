@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { INCOME_CATEGORIES, PAYMENT_METHODS } from '../database/schema';
 import { useApp } from '../hooks/useAppContext';
+import { calculateAnnualPlanSummary } from '../services/calculations';
 import { exportMonthlyIncomeCsv } from '../services/exportService';
 import {
   addIncome,
@@ -135,6 +136,26 @@ export const Income: React.FC = () => {
   ]);
 
   const totalFiltered = filtered.reduce((sum, i) => sum + i.amount, 0);
+  const selectedYear = preferences.selectedMonth.slice(0, 4);
+  const annualPlan = useMemo(
+    () =>
+      calculateAnnualPlanSummary({
+        year: selectedYear,
+        salaryConfigs: finance.salaryConfigs,
+        budgetCategories: finance.budgetCategories,
+        monthlyBudgets: finance.monthlyBudgets,
+        incomeTransactions: finance.incomeTransactions,
+        expenseTransactions: finance.expenseTransactions,
+      }),
+    [
+      selectedYear,
+      finance.salaryConfigs,
+      finance.budgetCategories,
+      finance.monthlyBudgets,
+      finance.incomeTransactions,
+      finance.expenseTransactions,
+    ]
+  );
 
   return (
     <div className="space-y-6">
@@ -176,6 +197,45 @@ export const Income: React.FC = () => {
             <Plus className="w-4 h-4" />
             <span>Add Income</span>
           </button>
+        </div>
+      </div>
+
+      {/* Annual Income Projection Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 border-t-2 border-t-[#D4AF37] p-5">
+          <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+            Earned YTD ({selectedYear})
+          </p>
+          <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-[#111111] dark:text-white">
+            {formatCurrency(annualPlan.actualIncomeYtd, preferences.currency)}
+          </p>
+          <p className="mt-1 text-[11px] text-neutral-500">
+            {annualPlan.monthsWithIncome} month{annualPlan.monthsWithIncome === 1 ? '' : 's'} with logged income
+          </p>
+        </div>
+
+        <div className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 border-t-2 border-t-[#D4AF37] p-5">
+          <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+            Monthly Avg Earned
+          </p>
+          <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-[#111111] dark:text-white">
+            {formatCurrency(annualPlan.avgMonthlyEarned, preferences.currency)}
+          </p>
+          <p className="mt-1 text-[11px] text-neutral-500">
+            Average across active months
+          </p>
+        </div>
+
+        <div className="rounded-2xl bg-black dark:bg-[#0D0B06] border border-[#D4AF37]/45 p-5 text-white">
+          <p className="text-xs font-medium text-[#D4AF37]">
+            Planned Annual Income ({selectedYear})
+          </p>
+          <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-white">
+            {formatCurrency(annualPlan.plannedAnnualIncomeEarned, preferences.currency)}
+          </p>
+          <p className="mt-1 text-[11px] text-neutral-300">
+            Based on income earned (avg × 12)
+          </p>
         </div>
       </div>
 

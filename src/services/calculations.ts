@@ -461,3 +461,104 @@ export function calculateCreditorsSummary(
     paidCount: metrics.filter((m) => m.status === 'paid').length,
   };
 }
+
+export interface AnnualPlanSummary {
+  year: string;
+  actualIncomeYtd: number;
+  monthsWithIncome: number;
+  avgMonthlyEarned: number;
+  plannedAnnualIncomeEarned: number;
+  plannedAnnualSalary: number;
+  plannedMonthlyBudgetDefault: number;
+  plannedAnnualBudget: number;
+  avgMonthlyPlannedBudget: number;
+  actualExpensesYtd: number;
+  budgetUtilizationPct: number;
+  plannedAnnualBalanceEarned: number;
+}
+
+export function calculateAnnualPlanSummary(params: {
+  year: string | number;
+  salaryConfigs: SalaryConfig[];
+  budgetCategories: BudgetCategory[];
+  monthlyBudgets: MonthlyBudgetOverride[];
+  incomeTransactions: IncomeRecord[];
+  expenseTransactions: ExpenseRecord[];
+}): AnnualPlanSummary {
+  const yearStr = String(params.year);
+  const yearPrefix = `${yearStr}-`;
+  const monthKeys = Array.from(
+    { length: 12 },
+    (_, idx) => `${yearStr}-${String(idx + 1).padStart(2, '0')}`
+  );
+
+  // Actual income earned in year -> monthly average × 12
+  const yearIncome = params.incomeTransactions.filter((i) =>
+    i.date.startsWith(yearPrefix)
+  );
+  const actualIncomeYtd = yearIncome.reduce((sum, i) => sum + i.amount, 0);
+  const incomeMonths = new Set(
+    yearIncome.filter((i) => i.amount > 0).map((i) => i.date.slice(0, 7))
+  );
+  const monthsWithIncome = incomeMonths.size;
+  const avgMonthlyEarned =
+    monthsWithIncome > 0 ? actualIncomeYtd / monthsWithIncome : 0;
+  const plannedAnnualIncomeEarned = avgMonthlyEarned * 12;
+
+  // Configured expected salary across 12 months
+  const salaryByMonth = new Map(
+    params.salaryConfigs.map((cfg) => [cfg.monthKey, cfg.expectedSalary])
+  );
+  const plannedAnnualSalary = monthKeys.reduce(
+    (sum, mk) => sum + (salaryByMonth.get(mk) ?? 0),
+    0
+  );
+
+  // Planned annual budget across all 12 months & categories (respecting monthly overrides)
+  const overrideMap = new Map<string, number>();
+  for (const ov of params.monthlyBudgets) {
+    if (ov.monthKey.startsWith(yearPrefix)) {
+      overrideMap.set(`${ov.monthKey}::${ov.categoryId}`, ov.limitAmount);
+    }
+  }
+  const plannedMonthlyBudgetDefault = params.budgetCategories.reduce(
+    (sum, cat) => sum + cat.monthlyLimit,
+    0
+  );
+  let plannedAnnualBudget = 0;
+  for (const mk of monthKeys) {
+    for (const cat of params.budgetCategories) {
+      const key = `${mk}::${cat.id}`;
+      plannedAnnualBudget += overrideMap.has(key)
+        ? overrideMap.get(key)!
+        : cat.monthlyLimit;
+    }
+  }
+  const avgMonthlyPlannedBudget = plannedAnnualBudget / 12;
+
+  // Actual expenses spent YTD
+  const actualExpensesYtd = params.expenseTransactions
+    .filter((e) => e.date.startsWith(yearPrefix))
+    .reduce((sum, e) => sum + e.amount, 0);
+
+  const budgetUtilizationPct =
+    plannedAnnualBudget > 0
+      ? (actualExpensesYtd / plannedAnnualBudget) * 100
+      : 0;
+
+  return {
+    year: yearStr,
+    actualIncomeYtd,
+    monthsWithIncome,
+    avgMonthlyEarned,
+    plannedAnnualIncomeEarned,
+    plannedAnnualSalary,
+    plannedMonthlyBudgetDefault,
+    plannedAnnualBudget,
+    avgMonthlyPlannedBudget,
+    actualExpensesYtd,
+    budgetUtilizationPct,
+    plannedAnnualBalanceEarned: plannedAnnualIncomeEarned - plannedAnnualBudget,
+  };
+}
+

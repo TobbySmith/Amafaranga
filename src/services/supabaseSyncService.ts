@@ -94,25 +94,110 @@ const CLIENT_INSTANCE_ID =
 let activeBroadcastChannel: RealtimeChannel | null = null;
 let broadcastSubscribed = false;
 
-function broadcastDataChanged(table: string): void {
-  if (!activeBroadcastChannel || !broadcastSubscribed) return;
+const PENDING_DELETES_KEY = 'amafaranga_pending_deletes_v1';
+const PREFS_DIRTY_KEY = 'amafaranga_prefs_dirty_v1';
+
+interface PendingCloudDelete {
+  table:
+    | 'salary_configs'
+    | 'income_transactions'
+    | 'expense_transactions'
+    | 'budget_categories'
+    | 'monthly_budgets'
+    | 'savings_transactions'
+    | 'creditors'
+    | 'creditor_transactions';
+  id: string;
+}
+
+function readPendingDeletes(): PendingCloudDelete[] {
   try {
-    void activeBroadcastChannel.send({
-      type: 'broadcast',
-      event: 'data-changed',
-      payload: {
-        table,
-        clientId: CLIENT_INSTANCE_ID,
-        ts: Date.now(),
-      },
-    });
+    const raw = window.localStorage.getItem(PENDING_DELETES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
-    // Ignore transient broadcast send failures; DB write already succeeded
+    return [];
   }
 }
 
+function writePendingDeletes(items: PendingCloudDelete[]): void {
+  try {
+    if (items.length === 0) {
+      window.localStorage.removeItem(PENDING_DELETES_KEY);
+    } else {
+      window.localStorage.setItem(PENDING_DELETES_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function queueCloudDelete(
+  table: PendingCloudDelete['table'],
+  localId: string
+): void {
+  const existing = readPendingDeletes();
+  if (existing.some((item) => item.table === table && item.id === localId)) {
+    return;
+  }
+  existing.push({ table, id: localId });
+  writePendingDeletes(existing);
+}
+
+export function markPreferencesDirty(dirty = true): void {
+  try {
+    if (dirty) {
+      window.localStorage.setItem(PREFS_DIRTY_KEY, '1');
+    } else {
+      window.localStorage.removeItem(PREFS_DIRTY_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isPreferencesDirty(): boolean {
+  try {
+    return window.localStorage.getItem(PREFS_DIRTY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+async function flushPendingCloudDeletes(userId: string): Promise<void> {
+  if (!supabase) return;
+  const pending = readPendingDeletes();
+  if (pending.length === 0) return;
+
+  const remaining: PendingCloudDelete[] = [];
+  for (const item of pending) {
+    try {
+      const remoteId = toRemoteId(userId, item.id);
+      if (item.table === 'budget_categories') {
+        await supabase
+          .from('monthly_budgets')
+          .delete()
+          .eq('user_id', userId)
+          .eq('category_id', remoteId);
+      }
+      const { error } = await supabase
+        .from(item.table)
+        .delete()
+        .eq('user_id', userId)
+        .eq('id', remoteId);
+      if (error) {
+        remaining.push(item);
+      }
+    } catch {
+      remaining.push(item);
+    }
+  }
+  writePendingDeletes(remaining);
+}
+
 async function runCloudMutation(
-  table: string,
+  _table: string,
   op: (userId: string) => PromiseLike<{ error: { message: string } | null }>
 ): Promise<void> {
   const userId = await getAuthenticatedUserId();
@@ -122,7 +207,6 @@ async function runCloudMutation(
     emitCloudStatus({ state: 'error', message: error.message });
     throw new Error(error.message);
   }
-  broadcastDataChanged(table);
   emitCloudStatus({ state: 'synced', at: new Date().toISOString() });
 }
 
@@ -722,6 +806,7 @@ export async function syncAllWithSupabase(userId: string): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
 
   await reconcileUnifiedSavingsGoals();
+  await flushPendingCloudDeletes(userId);
 
   const [
     salRes,
@@ -1096,7 +1181,26 @@ export async function syncAllWithSupabase(userId: string): Promise<void> {
     // Skip creditor cloud sync if remote tables are not yet provisioned
   }
 
-  if (prefRes.data) {
+  if (isPreferencesDirty()) {
+    const current = loadPreferences();
+    const { error: prefPushErr } = await supabase
+      .from('user_preferences')
+      .upsert(
+        {
+          user_id: userId,
+          theme: current.theme,
+          currency: current.currency,
+          budget_warning_threshold: current.budgetWarningThreshold,
+          budget_alerts_enabled: current.budgetAlertsEnabled,
+          budget_exceed_alerts_enabled: current.budgetExceedAlertsEnabled,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+    if (!prefPushErr) {
+      markPreferencesDirty(false);
+    }
+  } else if (prefRes.data) {
     const current = loadPreferences();
     const merged: AppPreferences = {
       ...current,
@@ -1122,10 +1226,7 @@ export async function syncAllWithSupabase(userId: string): Promise<void> {
     notifyLocalSync('preferences', 'remote');
   }
 
-  if (pushedAnything || goalsToPush.length > 0) {
-    broadcastDataChanged('all');
-  }
-
+  void pushedAnything;
   notifyLocalSync('finance', 'remote');
 }
 

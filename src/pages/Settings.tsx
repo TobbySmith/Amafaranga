@@ -220,7 +220,7 @@ export const Settings: React.FC = () => {
       if (authMode === 'signin') {
         await signInWithSupabase(email, password);
         setPassword('');
-        notify('success', 'Signed in. Syncing your devices...');
+        notify('success', 'Signed in. Your data synced once — use Sync Now anytime to update.');
       } else {
         const res = await signUpWithSupabase(email, password);
         setPassword('');
@@ -282,7 +282,7 @@ export const Settings: React.FC = () => {
                 Cross-Device Cloud Sync (Supabase)
               </h2>
               <p className="text-xs text-neutral-600 dark:text-neutral-400">
-                Real-time PostgreSQL sync across your computer and installed phone PWA.
+                Manual cloud sync — changes stay local until you click Sync Now.
               </p>
             </div>
           </div>
@@ -305,7 +305,7 @@ export const Settings: React.FC = () => {
                   ? 'Syncing...'
                   : syncStatus === 'error'
                   ? 'Sync paused'
-                  : 'Live Sync Active'}
+                  : 'Manual Sync'}
               </span>
             </span>
           )}
@@ -468,7 +468,7 @@ export const Settings: React.FC = () => {
               </button>
             </form>
             <p className="text-xs text-neutral-500">
-              Sign in with the same account on your Windows desktop and mobile PWA to sync Personal, Emergency Fund, and Entertainment savings plus all expenses in real time.
+              Sign in with the same account on your Windows desktop and mobile PWA. Changes stay local until you click Sync Now to sync across devices.
             </p>
           </div>
         )}

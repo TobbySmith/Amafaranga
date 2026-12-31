@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Banknote,
+  CalendarRange,
   HandCoins,
   Plus,
   Wallet,
@@ -27,6 +28,7 @@ import { useApp } from '../hooks/useAppContext';
 import {
   buildMonthlySeries,
   buildUnifiedTransactions,
+  calculateAnnualPlanSummary,
   calculateBudgetUtilization,
   calculateCreditorMetrics,
   calculateCreditorsSummary,
@@ -226,6 +228,27 @@ export const Dashboard: React.FC = () => {
     return calculateCreditorsSummary(metrics);
   }, [finance.creditors, finance.creditorTransactions]);
 
+  const selectedYear = preferences.selectedMonth.slice(0, 4);
+  const annualPlan = useMemo(
+    () =>
+      calculateAnnualPlanSummary({
+        year: selectedYear,
+        salaryConfigs: finance.salaryConfigs,
+        budgetCategories: finance.budgetCategories,
+        monthlyBudgets: finance.monthlyBudgets,
+        incomeTransactions: finance.incomeTransactions,
+        expenseTransactions: finance.expenseTransactions,
+      }),
+    [
+      selectedYear,
+      finance.salaryConfigs,
+      finance.budgetCategories,
+      finance.monthlyBudgets,
+      finance.incomeTransactions,
+      finance.expenseTransactions,
+    ]
+  );
+
   if (!finance.isReady) {
     return (
       <div className="space-y-6 animate-pulse">
@@ -380,6 +403,61 @@ export const Dashboard: React.FC = () => {
         currency={preferences.currency}
         showComparisons={preferences.datePreset === 'this_month'}
       />
+
+      {/* Annual Plan Snapshot */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CalendarRange className="w-4 h-4 text-[#96771B] dark:text-[#D4AF37]" />
+            <h2 className="text-sm font-semibold text-[#111111] dark:text-white">
+              {selectedYear} Annual Plan
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRoute('year-planner')}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#96771B] dark:text-[#D4AF37] hover:underline cursor-pointer"
+          >
+            <span>Open Year Planner</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <div className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 border-t-2 border-t-[#D4AF37] p-5">
+            <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              Planned Annual Income (Earned)
+            </p>
+            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37]">
+              {formatCurrency(annualPlan.plannedAnnualIncomeEarned, preferences.currency)}
+            </p>
+            <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400 font-mono tabular-nums">
+              {annualPlan.monthsWithIncome > 0
+                ? `${formatCurrency(annualPlan.avgMonthlyEarned, preferences.currency)}/mo avg · ${formatCurrency(annualPlan.actualIncomeYtd, preferences.currency)} earned YTD (${annualPlan.monthsWithIncome} mo)`
+                : 'No income earned yet this year'}
+              {annualPlan.plannedAnnualSalary > 0 && (
+                <> · Salary plan: {formatCurrency(annualPlan.plannedAnnualSalary, preferences.currency)}</>
+              )}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 border-t-2 border-t-[#D4AF37] p-5">
+            <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              Planned Annual Budget
+            </p>
+            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-[#111111] dark:text-white">
+              {formatCurrency(annualPlan.plannedAnnualBudget, preferences.currency)}
+            </p>
+            <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400 font-mono tabular-nums">
+              {formatCurrency(annualPlan.avgMonthlyPlannedBudget, preferences.currency)}/mo avg · Spent YTD:{' '}
+              {formatCurrency(annualPlan.actualExpensesYtd, preferences.currency)}
+              {annualPlan.plannedAnnualBudget > 0 && (
+                <> ({annualPlan.budgetUtilizationPct.toFixed(0)}%)</>
+              )}
+            </p>
+          </div>
+        </div>
+      </section>
 
       {/* Creditors & Debt Snapshot */}
       <section className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

@@ -8,9 +8,8 @@ import React, {
 } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
-  pushPreferencesToCloud,
+  markPreferencesDirty,
   subscribeCloudSyncStatus,
-  subscribeSupabaseRealtime,
   syncAllWithSupabase,
 } from '../services/supabaseSyncService';
 import type { AppPreferences, NavRoute } from '../types/finance';
@@ -197,9 +196,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       });
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.access_token && supabase) {
-        supabase.realtime.setAuth(session.access_token);
-      }
       const user = session?.user;
       if (user) {
         setAuthUser({ id: user.id, email: user.email || 'Connected Account' });
@@ -217,30 +213,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
-  // Run one initial sync on sign-in/load; further full syncs happen on manual Sync Now
-  const initialSyncedUserRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!isSupabaseConfigured || !supabase || !authUser) {
-      initialSyncedUserRef.current = null;
-      return;
-    }
-
-    if (initialSyncedUserRef.current !== authUser.id && navigator.onLine) {
-      initialSyncedUserRef.current = authUser.id;
-      void runSyncForUser(authUser.id);
-    }
-
-    const unsubscribeRealtime = subscribeSupabaseRealtime(authUser.id, () => {
-      setLastSyncedAt(new Date().toISOString());
-      setSyncStatus('synced');
-      setSyncError(null);
-    });
-
-    return () => {
-      unsubscribeRealtime();
-    };
-  }, [authUser, runSyncForUser]);
-
   const signInWithSupabase = useCallback(
     async (email: string, password: string) => {
       if (!isSupabaseConfigured || !supabase) {
@@ -250,13 +222,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!cleanEmail || !password) {
         throw new Error('Email and password are required.');
       }
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
         password,
       });
       if (error) throw new Error(error.message);
+      if (data.user && navigator.onLine) {
+        void runSyncForUser(data.user.id);
+      }
     },
-    []
+    [runSyncForUser]
   );
 
   const signUpWithSupabase = useCallback(
@@ -274,9 +249,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         password,
       });
       if (error) throw new Error(error.message);
+      if (data.session?.user && navigator.onLine) {
+        void runSyncForUser(data.session.user.id);
+      }
       return { needsEmailVerification: !data.session };
     },
-    []
+    [runSyncForUser]
   );
 
   const signOutSupabase = useCallback(async () => {
@@ -302,9 +280,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         patch.budgetAlertsEnabled !== undefined ||
         patch.budgetExceedAlertsEnabled !== undefined;
       if (shouldPushCloud) {
-        void pushPreferencesToCloud(next).catch((err) =>
-          console.warn('Cloud preferences sync skipped:', err)
-        );
+        markPreferencesDirty(true);
       }
       return next;
     });

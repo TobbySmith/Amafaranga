@@ -213,7 +213,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({
                       ? 'Syncing'
                       : syncStatus === 'error'
                       ? 'Issue — Open Settings'
-                      : 'Connected'
+                      : 'Manual Sync'
                   })`
                 : 'Cloud Sync Settings'
             }
@@ -240,7 +240,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({
                     ? 'Syncing...'
                     : syncStatus === 'error'
                     ? 'Sync Issue — Retry'
-                    : 'Cloud Connected'
+                    : 'Manual Sync'
                   : 'Connect Cloud Sync'}
               </span>
             )}

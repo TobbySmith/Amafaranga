@@ -2,12 +2,7 @@ import { db } from '../database/db';
 import type { BudgetCategory, ExpenseRecord, MonthlyBudgetOverride } from '../types/finance';
 import { generateId } from '../utils/formatters';
 import { notifyLocalSync } from '../utils/syncChannel';
-import {
-  deleteBudgetCategoryFromCloud,
-  pushBudgetCategoryToCloud,
-  pushExpenseBatchToCloud,
-  pushMonthlyBudgetToCloud,
-} from './supabaseSyncService';
+import { queueCloudDelete } from './supabaseSyncService';
 
 export async function createBudgetCategory(input: {
   name: string;
@@ -43,9 +38,6 @@ export async function createBudgetCategory(input: {
 
   await db.budgetCategories.add(cat);
   notifyLocalSync('finance');
-  void pushBudgetCategoryToCloud(cat).catch((err) =>
-    console.warn('Cloud category create sync skipped:', err)
-  );
   return cat;
 }
 
@@ -100,18 +92,8 @@ export async function renameBudgetCategory(
       }
     }
   );
+  void updatedExpenses;
   notifyLocalSync('finance');
-  const updatedCat = await db.budgetCategories.get(categoryId);
-  if (updatedCat) {
-    void pushBudgetCategoryToCloud(updatedCat).catch((err) =>
-      console.warn('Cloud category rename sync skipped:', err)
-    );
-  }
-  if (updatedExpenses.length > 0) {
-    void pushExpenseBatchToCloud(updatedExpenses).catch((err) =>
-      console.warn('Cloud renamed expenses sync skipped:', err)
-    );
-  }
 }
 
 export async function updateBudgetCategoryColor(
@@ -123,12 +105,6 @@ export async function updateBudgetCategoryColor(
     updatedAt: new Date().toISOString(),
   });
   notifyLocalSync('finance');
-  const updatedCat = await db.budgetCategories.get(categoryId);
-  if (updatedCat) {
-    void pushBudgetCategoryToCloud(updatedCat).catch((err) =>
-      console.warn('Cloud category color sync skipped:', err)
-    );
-  }
 }
 
 export async function setMonthlyCategoryLimit(params: {
@@ -182,19 +158,8 @@ export async function setMonthlyCategoryLimit(params: {
       }
     }
   );
+  void savedOverride;
   notifyLocalSync('finance');
-
-  void (async () => {
-    if (params.applyAsDefault) {
-      const cat = await db.budgetCategories.get(params.categoryId);
-      if (cat) {
-        await pushBudgetCategoryToCloud(cat);
-      }
-    }
-    if (savedOverride) {
-      await pushMonthlyBudgetToCloud(savedOverride);
-    }
-  })().catch((err) => console.warn('Cloud budget limit sync skipped:', err));
 }
 
 export async function deleteBudgetCategory(categoryId: string): Promise<void> {
@@ -206,8 +171,6 @@ export async function deleteBudgetCategory(categoryId: string): Promise<void> {
       await db.budgetCategories.delete(categoryId);
     }
   );
+  queueCloudDelete('budget_categories', categoryId);
   notifyLocalSync('finance');
-  void deleteBudgetCategoryFromCloud(categoryId).catch((err) =>
-    console.warn('Cloud category delete sync skipped:', err)
-  );
 }
