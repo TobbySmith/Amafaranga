@@ -71,6 +71,30 @@ export class AmafarangaDatabase extends Dexie {
       creditors: 'id, creditorCode, category, dueDate, createdAt',
       creditorTransactions: 'id, transactionCode, creditorId, type, date, createdAt',
     });
+    this.version(5).stores({
+      salaryConfigs: 'id, monthKey, updatedAt',
+      incomeTransactions: 'id, transactionCode, category, date, paymentMethod, createdAt',
+      expenseTransactions: 'id, transactionCode, category, date, paymentMethod, createdAt',
+      budgetCategories: 'id, name, sortOrder, isDefault',
+      monthlyBudgets: 'id, [monthKey+categoryId], monthKey, categoryId',
+      savingsGoals: 'id, name, category, contributionType, isDefault',
+      savingsTransactions: 'id, transactionCode, goalId, type, date, createdAt',
+      creditors: 'id, creditorCode, category, dueDate, createdAt',
+      creditorTransactions: 'id, transactionCode, creditorId, type, date, createdAt',
+      plannerTasks: 'id, year, monthKey, status, sortOrder, updatedAt',
+    });
+    this.version(6).stores({
+      salaryConfigs: 'id, monthKey, updatedAt',
+      incomeTransactions: 'id, transactionCode, category, date, paymentMethod, createdAt',
+      expenseTransactions: 'id, transactionCode, category, date, paymentMethod, createdAt',
+      budgetCategories: 'id, name, sortOrder, isDefault',
+      monthlyBudgets: 'id, [monthKey+categoryId], monthKey, categoryId',
+      savingsGoals: 'id, name, category, contributionType, isDefault',
+      savingsTransactions: 'id, transactionCode, goalId, type, date, createdAt',
+      creditors: 'id, creditorCode, category, dueDate, createdAt',
+      creditorTransactions: 'id, transactionCode, creditorId, type, date, createdAt',
+      plannerTasks: null,
+    });
   }
 }
 

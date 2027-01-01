@@ -174,3 +174,71 @@ export async function deleteBudgetCategory(categoryId: string): Promise<void> {
   queueCloudDelete('budget_categories', categoryId);
   notifyLocalSync('finance');
 }
+
+export async function saveMonthlyBudgetBatch(params: {
+  monthKey: string;
+  entries: Array<{ categoryId: string; limitAmount: number }>;
+  applyAsDefault?: boolean;
+  applyToRemainingYear?: boolean;
+}): Promise<void> {
+  if (!/^\d{4}-\d{2}$/.test(params.monthKey)) {
+    throw new Error('Invalid month format.');
+  }
+
+  for (const entry of params.entries) {
+    if (!Number.isFinite(entry.limitAmount) || entry.limitAmount < 0) {
+      throw new Error('Budget limits cannot be negative.');
+    }
+  }
+
+  const targetMonths: string[] = [params.monthKey];
+  if (params.applyToRemainingYear) {
+    const year = params.monthKey.slice(0, 4);
+    const startMonth = Number(params.monthKey.slice(5, 7));
+    for (let m = startMonth + 1; m <= 12; m++) {
+      targetMonths.push(`${year}-${String(m).padStart(2, '0')}`);
+    }
+  }
+
+  const now = new Date().toISOString();
+
+  await db.transaction(
+    'rw',
+    [db.budgetCategories, db.monthlyBudgets],
+    async () => {
+      for (const entry of params.entries) {
+        if (params.applyAsDefault) {
+          await db.budgetCategories.update(entry.categoryId, {
+            monthlyLimit: entry.limitAmount,
+            updatedAt: now,
+          });
+        }
+
+        for (const mk of targetMonths) {
+          const existingOverride = await db.monthlyBudgets
+            .where('[monthKey+categoryId]')
+            .equals([mk, entry.categoryId])
+            .first();
+
+          if (existingOverride) {
+            await db.monthlyBudgets.update(existingOverride.id, {
+              limitAmount: entry.limitAmount,
+              updatedAt: now,
+            });
+          } else {
+            await db.monthlyBudgets.add({
+              id: generateId('mbud'),
+              monthKey: mk,
+              categoryId: entry.categoryId,
+              limitAmount: entry.limitAmount,
+              updatedAt: now,
+            });
+          }
+        }
+      }
+    }
+  );
+
+  notifyLocalSync('finance');
+}
+

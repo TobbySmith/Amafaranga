@@ -26,7 +26,7 @@ import {
 } from '../utils/formatters';
 
 export const Income: React.FC = () => {
-  const { finance, preferences, notify, confirmAction } = useApp();
+  const { finance, preferences, notify, confirmAction, setRoute } = useApp();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<IncomeRecord | null>(null);
@@ -92,7 +92,12 @@ export const Income: React.FC = () => {
           paymentMethod,
           notes,
         });
-        notify('success', 'Income recorded.');
+        notify(
+          'success',
+          category !== 'Salary'
+            ? 'Additional income recorded — now visible in your Year Planner.'
+            : 'Income recorded.'
+        );
       }
       setModalOpen(false);
     } catch (err) {
@@ -170,7 +175,14 @@ export const Income: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setRoute('year-planner')}
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#EAE4D3] dark:border-[#242424] bg-white dark:bg-[#0B0B0B] text-[#111111] dark:text-white hover:border-[#D4AF37] hover:bg-[#FFF8E1] dark:hover:bg-[#161616] text-xs md:text-sm font-medium cursor-pointer transition-colors"
+          >
+            <span>Year Planner</span>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -226,7 +238,11 @@ export const Income: React.FC = () => {
           </p>
         </div>
 
-        <div className="rounded-2xl bg-black dark:bg-[#0D0B06] border border-[#D4AF37]/45 p-5 text-white">
+        <button
+          type="button"
+          onClick={() => setRoute('year-planner')}
+          className="text-left rounded-2xl bg-black dark:bg-[#0D0B06] border border-[#D4AF37]/45 hover:border-[#D4AF37] p-5 text-white cursor-pointer transition-colors"
+        >
           <p className="text-xs font-medium text-[#D4AF37]">
             Planned Annual Income ({selectedYear})
           </p>
@@ -234,9 +250,9 @@ export const Income: React.FC = () => {
             {formatCurrency(annualPlan.plannedAnnualIncomeEarned, preferences.currency)}
           </p>
           <p className="mt-1 text-[11px] text-neutral-300">
-            Based on income earned (avg × 12)
+            View in Year Planner →
           </p>
-        </div>
+        </button>
       </div>
 
       {/* Filters */}
@@ -461,6 +477,11 @@ export const Income: React.FC = () => {
                       </option>
                     ))}
                   </select>
+                  {category !== 'Salary' && (
+                    <p className="mt-1 text-[11px] text-[#96771B] dark:text-[#D4AF37]">
+                      Syncs immediately to Additional Income in Year Planner.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1">

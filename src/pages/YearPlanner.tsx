@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Lock,
   Plus,
   X,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import {
   YearCashflowChart,
   type YearPlannerChartPoint,
 } from '../components/charts/YearCashflowChart';
+import { INCOME_CATEGORIES, PAYMENT_METHODS } from '../database/schema';
 import { useApp } from '../hooks/useAppContext';
 import {
   createBudgetCategory,
@@ -22,9 +24,11 @@ import {
 } from '../services/budgetService';
 import { calculateCreditorMetrics } from '../services/calculations';
 import {
+  addIncome,
   updateSavingsGoal,
   upsertSalaryConfig,
 } from '../services/transactionService';
+import type { IncomeCategory, PaymentMethod } from '../types/finance';
 import {
   formatCurrency,
   getCurrentMonthKey,
@@ -100,6 +104,36 @@ function downloadCsvFile(csvContent: string, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
+function getAdditionalIncomeStorageKey(year: number): string {
+  return `amafaranga_year_additional_income_v1_${year}`;
+}
+
+function readAdditionalIncomeMap(year: number): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(getAdditionalIncomeStorageKey(year));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        result[k] = v;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writeAdditionalIncomeMap(year: number, data: Record<string, number>): void {
+  try {
+    window.localStorage.setItem(getAdditionalIncomeStorageKey(year), JSON.stringify(data));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
 export const YearPlanner: React.FC = () => {
   const { finance, preferences, updatePreferences, setRoute, notify, authUser, syncStatus } =
     useApp();
@@ -113,12 +147,17 @@ export const YearPlanner: React.FC = () => {
 
   const [year, setYear] = useState<number>(initialYear);
   const [incomeBasis, setIncomeBasis] = useState<'earned' | 'salary' | 'auto'>('auto');
+  const [fixedSalaryDraft, setFixedSalaryDraft] = useState<string | null>(null);
+  const [savingFixed, setSavingFixed] = useState<boolean>(false);
+  const [additionalIncomeMap, setAdditionalIncomeMap] = useState<Record<string, number>>(() =>
+    readAdditionalIncomeMap(initialYear)
+  );
+  const [additionalDrafts, setAdditionalDrafts] = useState<Record<string, string>>({});
   const [chartMode, setChartMode] = useState<'flow' | 'cumulative'>('flow');
   const [categoriesExpanded, setCategoriesExpanded] = useState<boolean>(true);
   const [showNotesRow, setShowNotesRow] = useState<boolean>(true);
 
   // Local live drafts keyed by cell ID so typing updates KPIs & chart immediately
-  const [salaryDrafts, setSalaryDrafts] = useState<Record<string, string>>({});
   const [payDayDrafts, setPayDayDrafts] = useState<Record<string, string>>({});
   const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({});
   const [savingsDrafts, setSavingsDrafts] = useState<Record<string, string>>({});
@@ -144,6 +183,16 @@ export const YearPlanner: React.FC = () => {
   const [newCatLimit, setNewCatLimit] = useState('');
   const [newCatColor, setNewCatColor] = useState('#D4AF37');
   const [creatingCat, setCreatingCat] = useState(false);
+
+  // Quick Record Additional Income modal state (saves directly to Income Ledger)
+  const [extraModalOpen, setExtraModalOpen] = useState(false);
+  const [extraDesc, setExtraDesc] = useState('');
+  const [extraAmount, setExtraAmount] = useState('');
+  const [extraCategory, setExtraCategory] = useState<IncomeCategory>('Additional Income');
+  const [extraDate, setExtraDate] = useState(getTodayDateString());
+  const [extraMethod, setExtraMethod] = useState<PaymentMethod>('Bank');
+  const [extraNotes, setExtraNotes] = useState('');
+  const [savingExtra, setSavingExtra] = useState(false);
 
   const monthKeys = useMemo(() => getMonthKeysForYear(year), [year]);
   const currentMonthKey = getCurrentMonthKey();
@@ -184,6 +233,7 @@ export const YearPlanner: React.FC = () => {
   // Actuals aggregated by month & category
   const actuals = useMemo(() => {
     const incomeByMonth = new Map<string, number>();
+    const additionalIncomeActualByMonth = new Map<string, number>();
     const expenseByMonth = new Map<string, number>();
     const expenseByMonthCat = new Map<string, number>();
     const savingsNetByMonth = new Map<string, number>();
@@ -194,6 +244,12 @@ export const YearPlanner: React.FC = () => {
       if (!inc.date.startsWith(yearPrefix)) continue;
       const mk = inc.date.slice(0, 7);
       incomeByMonth.set(mk, (incomeByMonth.get(mk) ?? 0) + inc.amount);
+      if (inc.category !== 'Salary') {
+        additionalIncomeActualByMonth.set(
+          mk,
+          (additionalIncomeActualByMonth.get(mk) ?? 0) + inc.amount
+        );
+      }
     }
 
     for (const exp of finance.expenseTransactions) {
@@ -213,6 +269,7 @@ export const YearPlanner: React.FC = () => {
 
     return {
       incomeByMonth,
+      additionalIncomeActualByMonth,
       expenseByMonth,
       expenseByMonthCat,
       savingsNetByMonth,
@@ -247,13 +304,41 @@ export const YearPlanner: React.FC = () => {
     };
   }, [year, finance.creditors, finance.creditorTransactions]);
 
-  // Helpers reading live draft first, then stored DB value
-  const getEffectiveSalary = (mk: string): number => {
-    if (salaryDrafts[mk] !== undefined) {
-      const parsed = parseDraftNumber(salaryDrafts[mk]);
+  // Base monthly fixed salary derived from configured months in this year
+  const fixedBaseSalary = useMemo(() => {
+    const preferredMk = preferences.selectedMonth.startsWith(`${year}-`)
+      ? preferences.selectedMonth
+      : '';
+    if (preferredMk) {
+      const preferredVal = salaryConfigByMonth.get(preferredMk)?.expectedSalary ?? 0;
+      if (preferredVal > 0) return preferredVal;
+    }
+    for (const mk of monthKeys) {
+      const val = salaryConfigByMonth.get(mk)?.expectedSalary ?? 0;
+      if (val > 0) return val;
+    }
+    return 0;
+  }, [monthKeys, preferences.selectedMonth, salaryConfigByMonth, year]);
+
+  // Helpers reading live draft first, then stored DB/local value
+  // Salary is always fixed across all 12 months
+  const getEffectiveSalary = (_mk?: string): number => {
+    if (fixedSalaryDraft !== null) {
+      const parsed = parseDraftNumber(fixedSalaryDraft);
       if (parsed !== null) return parsed;
     }
-    return salaryConfigByMonth.get(mk)?.expectedSalary ?? 0;
+    return fixedBaseSalary;
+  };
+
+  // Additional income is optional / not fixed — immediately includes recorded Income Ledger entries
+  const getEffectiveAdditionalIncome = (mk: string): number => {
+    const ledgerExtra = actuals.additionalIncomeActualByMonth.get(mk) ?? 0;
+    if (additionalDrafts[mk] !== undefined) {
+      const parsed = parseDraftNumber(additionalDrafts[mk]);
+      if (parsed !== null) return Math.max(ledgerExtra, parsed);
+    }
+    const plannedExtra = additionalIncomeMap[mk] ?? 0;
+    return Math.max(ledgerExtra, plannedExtra);
   };
 
   const getEffectivePayDay = (mk: string): number => {
@@ -336,6 +421,8 @@ export const YearPlanner: React.FC = () => {
     let cumulative = 0;
     return monthKeys.map((mk, idx) => {
       const salaryPlan = getEffectiveSalary(mk);
+      const additionalPlan = getEffectiveAdditionalIncome(mk);
+      const combinedPlan = salaryPlan + additionalPlan;
       const actualIncome = actuals.incomeByMonth.get(mk) ?? 0;
       const plannedIncome =
         activeIncomeBasis === 'earned'
@@ -343,8 +430,8 @@ export const YearPlanner: React.FC = () => {
             ? actualIncome
             : earnedStats.avgMonthlyEarned > 0
             ? earnedStats.avgMonthlyEarned
-            : salaryPlan
-          : salaryPlan;
+            : combinedPlan
+          : combinedPlan;
       const plannedBudget = sortedCategories.reduce(
         (sum, cat) => sum + getEffectiveCategoryLimit(cat.id, mk, cat.monthlyLimit),
         0
@@ -371,19 +458,32 @@ export const YearPlanner: React.FC = () => {
     sortedCategories,
     actuals,
     monthlyPlannedSavings,
-    salaryConfigByMonth,
     overrideMap,
-    salaryDrafts,
+    fixedSalaryDraft,
+    fixedBaseSalary,
+    additionalIncomeMap,
+    additionalDrafts,
     budgetDrafts,
     activeIncomeBasis,
     earnedStats.avgMonthlyEarned,
   ]);
 
   const annualTotals = useMemo(() => {
-    const plannedSalaryIncome = monthKeys.reduce(
-      (s, mk) => s + getEffectiveSalary(mk),
+    const fixedMonthly = getEffectiveSalary();
+    const plannedSalaryIncome = fixedMonthly * 12;
+    const plannedAdditionalIncome = monthKeys.reduce(
+      (s, mk) => s + getEffectiveAdditionalIncome(mk),
       0
     );
+    const actualAdditionalIncome = monthKeys.reduce(
+      (s, mk) => s + (actuals.additionalIncomeActualByMonth.get(mk) ?? 0),
+      0
+    );
+    const manualAdditionalIncomeTotal = monthKeys.reduce(
+      (s, mk) => s + (additionalIncomeMap[mk] ?? 0),
+      0
+    );
+    const plannedTotalIncome = plannedSalaryIncome + plannedAdditionalIncome;
     const plannedIncome = monthlyData.reduce((s, m) => s + m.plannedIncome, 0);
     const actualIncome = monthlyData.reduce((s, m) => s + m.actualIncome, 0);
     const plannedBudget = monthlyData.reduce((s, m) => s + m.plannedBudget, 0);
@@ -402,7 +502,12 @@ export const YearPlanner: React.FC = () => {
     const utilizationPct = plannedBudget > 0 ? (actualSpent / plannedBudget) * 100 : 0;
 
     return {
+      fixedMonthly,
       plannedSalaryIncome,
+      plannedAdditionalIncome,
+      actualAdditionalIncome,
+      manualAdditionalIncomeTotal,
+      plannedTotalIncome,
       plannedIncome,
       actualIncome,
       plannedBudget,
@@ -414,40 +519,147 @@ export const YearPlanner: React.FC = () => {
       savingsRate,
       utilizationPct,
     };
-  }, [monthlyData, monthKeys, actuals, salaryConfigByMonth, salaryDrafts]);
+  }, [
+    monthlyData,
+    monthKeys,
+    actuals,
+    fixedSalaryDraft,
+    fixedBaseSalary,
+    additionalIncomeMap,
+    additionalDrafts,
+  ]);
 
   // Persistence handlers
-  const commitSalary = async (mk: string) => {
-    const draft = salaryDrafts[mk];
+  const commitFixedSalary = async (overrideRaw?: string) => {
+    const raw = overrideRaw !== undefined ? overrideRaw : fixedSalaryDraft;
+    if (raw === null) return;
+    const parsed = parseDraftNumber(raw);
+    if (parsed === null) {
+      notify('error', 'Fixed monthly salary must be a non-negative number.');
+      setFixedSalaryDraft(null);
+      return;
+    }
+    const allMatch = monthKeys.every((mk) => {
+      const existing = salaryConfigByMonth.get(mk);
+      return existing && existing.expectedSalary === parsed;
+    });
+    if (allMatch) {
+      setFixedSalaryDraft(null);
+      return;
+    }
+    setSavingFixed(true);
+    try {
+      await Promise.all(
+        monthKeys.map((mk) => {
+          const existing = salaryConfigByMonth.get(mk);
+          return upsertSalaryConfig({
+            monthKey: mk,
+            expectedSalary: parsed,
+            payDay: existing?.payDay ?? 25,
+            notes: existing?.notes ?? '',
+          });
+        })
+      );
+      setFixedSalaryDraft(null);
+      setIncomeBasis('salary');
+      flashSaved(`Saved fixed salary (${year})`);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to save fixed salary.');
+    } finally {
+      setSavingFixed(false);
+    }
+  };
+
+  const commitAdditionalIncome = (mk: string) => {
+    const draft = additionalDrafts[mk];
     if (draft === undefined) return;
     const parsed = parseDraftNumber(draft);
     if (parsed === null) {
-      notify('error', 'Expected salary must be a non-negative number.');
-      setSalaryDrafts((prev) => {
+      notify('error', 'Additional income must be a non-negative number.');
+      setAdditionalDrafts((prev) => {
         const next = { ...prev };
         delete next[mk];
         return next;
       });
       return;
     }
-    const existing = salaryConfigByMonth.get(mk);
-    const currentVal = existing?.expectedSalary ?? 0;
-    setSalaryDrafts((prev) => {
+    const prevVal = additionalIncomeMap[mk] ?? 0;
+    const ledgerExtra = actuals.additionalIncomeActualByMonth.get(mk) ?? 0;
+    setAdditionalDrafts((prev) => {
       const next = { ...prev };
       delete next[mk];
       return next;
     });
-    if (parsed === currentVal && existing) return;
+    const nextManual = parsed > ledgerExtra ? parsed : 0;
+    if (nextManual === prevVal) return;
+
+    const nextMap = { ...additionalIncomeMap };
+    if (nextManual > 0) {
+      nextMap[mk] = nextManual;
+    } else {
+      delete nextMap[mk];
+    }
+    setAdditionalIncomeMap(nextMap);
+    writeAdditionalIncomeMap(year, nextMap);
+    setIncomeBasis('salary');
+    flashSaved(`Saved ${MONTH_SHORT[Number(mk.slice(5, 7)) - 1]} extra income`);
+  };
+
+  const handleClearAdditionalIncome = () => {
+    setAdditionalDrafts({});
+    setAdditionalIncomeMap({});
+    writeAdditionalIncomeMap(year, {});
+    flashSaved('Cleared extra estimates');
+    notify(
+      'info',
+      `Cleared manual additional income estimates for ${year}. Recorded Income Ledger entries remain intact.`
+    );
+  };
+
+  const openRecordExtraModal = (mk?: string) => {
+    const today = getTodayDateString();
+    const targetMk = mk ?? getReferenceMonthInYear();
+    const defaultDate = today.startsWith(`${targetMk}-`) ? today : `${targetMk}-01`;
+    setExtraDesc('');
+    setExtraAmount('');
+    setExtraCategory('Additional Income');
+    setExtraDate(defaultDate);
+    setExtraMethod('Bank');
+    setExtraNotes('');
+    setExtraModalOpen(true);
+  };
+
+  const handleSaveExtraIncome = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const numeric = Number(extraAmount);
+    if (!extraDesc.trim() || !Number.isFinite(numeric) || numeric <= 0) {
+      notify('error', 'Enter a valid description and positive amount.');
+      return;
+    }
+    setSavingExtra(true);
     try {
-      await upsertSalaryConfig({
-        monthKey: mk,
-        expectedSalary: parsed,
-        payDay: existing?.payDay ?? 25,
-        notes: existing?.notes ?? '',
+      await addIncome({
+        description: extraDesc.trim(),
+        amount: numeric,
+        category: extraCategory,
+        date: extraDate,
+        paymentMethod: extraMethod,
+        notes: extraNotes.trim(),
       });
-      flashSaved(`Saved ${MONTH_SHORT[Number(mk.slice(5, 7)) - 1]} salary`);
+      setExtraModalOpen(false);
+      setIncomeBasis('salary');
+      const savedYear = Number(extraDate.slice(0, 4));
+      if (Number.isFinite(savedYear) && savedYear !== year) {
+        setYear(savedYear);
+        setAdditionalIncomeMap(readAdditionalIncomeMap(savedYear));
+        setAdditionalDrafts({});
+      }
+      flashSaved('Added to Ledger & Planner');
+      notify('success', 'Additional income recorded in Income Ledger and Year Planner.');
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Failed to save salary.');
+      notify('error', err instanceof Error ? err.message : 'Failed to record additional income.');
+    } finally {
+      setSavingExtra(false);
     }
   };
 
@@ -562,37 +774,12 @@ export const YearPlanner: React.FC = () => {
     }
   };
 
-  // Fill a single row across all 12 months from the active month in this year (or Jan)
+  // Fill a single category across all 12 months from the active month in this year (or Jan)
   const getReferenceMonthInYear = (): string => {
     if (preferences.selectedMonth.startsWith(`${year}-`)) {
       return preferences.selectedMonth;
     }
     return monthKeys[0];
-  };
-
-  const handleCopySalaryAcrossYear = async () => {
-    const srcMk = getReferenceMonthInYear();
-    const amount = getEffectiveSalary(srcMk);
-    const payDay = getEffectivePayDay(srcMk);
-    try {
-      await Promise.all(
-        monthKeys.map((mk) =>
-          upsertSalaryConfig({
-            monthKey: mk,
-            expectedSalary: amount,
-            payDay,
-            notes: salaryConfigByMonth.get(mk)?.notes ?? '',
-          })
-        )
-      );
-      flashSaved(`Copied salary to all 12 months`);
-      notify(
-        'success',
-        `Applied ${formatCurrency(amount, preferences.currency)} expected salary to all months of ${year}.`
-      );
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Could not copy salary across year.');
-    }
   };
 
   const handleCopyCategoryAcrossYear = async (
@@ -735,20 +922,38 @@ export const YearPlanner: React.FC = () => {
 
     rows.push(
       makeRow(
-        `Projected Income — ${activeIncomeBasis === 'earned' ? 'Earned Basis' : 'Salary Basis'} (${preferences.currency})`,
-        monthlyData.map((m) => m.plannedIncome)
+        `Fixed Salary (${preferences.currency})`,
+        monthKeys.map((mk) => getEffectiveSalary(mk))
       )
     );
     rows.push(
       makeRow(
-        `Expected Salary Plan (${preferences.currency})`,
-        monthKeys.map((mk) => getEffectiveSalary(mk))
+        `Additional Income — Optional (${preferences.currency})`,
+        monthKeys.map((mk) => getEffectiveAdditionalIncome(mk))
+      )
+    );
+    rows.push(
+      makeRow(
+        `Total Planned Income — Fixed + Extra (${preferences.currency})`,
+        monthKeys.map((mk) => getEffectiveSalary(mk) + getEffectiveAdditionalIncome(mk))
+      )
+    );
+    rows.push(
+      makeRow(
+        `Projected Income — ${activeIncomeBasis === 'earned' ? 'Earned Basis' : 'Fixed + Extra Basis'} (${preferences.currency})`,
+        monthlyData.map((m) => m.plannedIncome)
       )
     );
     rows.push(
       makeRow(
         `Actual Income Earned (${preferences.currency})`,
         monthlyData.map((m) => m.actualIncome)
+      )
+    );
+    rows.push(
+      makeRow(
+        `Actual Additional Income (${preferences.currency})`,
+        monthKeys.map((mk) => actuals.additionalIncomeActualByMonth.get(mk) ?? 0)
       )
     );
 
@@ -822,6 +1027,9 @@ export const YearPlanner: React.FC = () => {
   const shiftYear = (delta: number) => {
     const next = year + delta;
     setYear(next);
+    setFixedSalaryDraft(null);
+    setAdditionalIncomeMap(readAdditionalIncomeMap(next));
+    setAdditionalDrafts({});
     setBaselineSourceMonth(`${next}-01`);
   };
 
@@ -900,41 +1108,106 @@ export const YearPlanner: React.FC = () => {
         </div>
       </div>
 
-      {/* Income Basis Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-        <p className="text-xs text-neutral-600 dark:text-neutral-400">
-          Annual income basis:{' '}
-          <span className="font-semibold text-[#111111] dark:text-white">
-            {activeIncomeBasis === 'earned'
-              ? earnedStats.monthsWithEarned > 0
-                ? `Projected from income earned (${earnedStats.monthsWithEarned} mo logged)`
-                : 'No income earned yet (using expected salary)'
-              : 'Manual expected salary plan'}
+      {/* Fixed Salary & Income Basis Bar */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-[#EAE4D3] dark:border-[#242424] bg-white dark:bg-[#0D0B06] px-4 py-3.5">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1">
+            <label
+              htmlFor="fixed-monthly-salary-input"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#111111] dark:text-white whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5 text-[#D4AF37]" />
+              Fixed monthly salary ({preferences.currency}):
+            </label>
+            <div className="flex items-center gap-2 max-w-xs w-full">
+              <input
+                id="fixed-monthly-salary-input"
+                type="number"
+                min="0"
+                step="any"
+                placeholder="0"
+                value={
+                  fixedSalaryDraft !== null
+                    ? fixedSalaryDraft
+                    : fixedBaseSalary > 0
+                    ? String(fixedBaseSalary)
+                    : ''
+                }
+                onChange={(e) => setFixedSalaryDraft(e.target.value)}
+                onBlur={() => void commitFixedSalary()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void commitFixedSalary();
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
+                className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#EAE4D3] dark:border-[#2A2A2A] focus:border-[#D4AF37] px-3 py-1.5 text-sm font-mono tabular-nums font-semibold text-[#111111] dark:text-white focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={savingFixed}
+                onClick={() =>
+                  void commitFixedSalary(
+                    fixedSalaryDraft !== null ? fixedSalaryDraft : String(fixedBaseSalary)
+                  )
+                }
+                className="px-3 py-1.5 rounded-xl bg-[#D4AF37] hover:bg-[#C19F33] disabled:opacity-50 text-black text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
+              >
+                {savingFixed ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          </div>
+
+          {/* Income Earned vs Fixed + Extra Basis Toggle */}
+          <div
+            className="inline-flex items-center rounded-xl border border-[#EAE4D3] dark:border-[#242424] bg-[#FFFDF7] dark:bg-black p-0.5 self-start lg:self-auto"
+            role="group"
+            aria-label="Annual income calculation basis"
+          >
+            <button
+              type="button"
+              onClick={() => setIncomeBasis('earned')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                activeIncomeBasis === 'earned'
+                  ? 'bg-[#D4AF37] text-black'
+                  : 'text-neutral-600 dark:text-neutral-400 hover:text-[#111111] dark:hover:text-white'
+              }`}
+            >
+              Income Earned
+            </button>
+            <button
+              type="button"
+              onClick={() => setIncomeBasis('salary')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                activeIncomeBasis === 'salary'
+                  ? 'bg-[#D4AF37] text-black'
+                  : 'text-neutral-600 dark:text-neutral-400 hover:text-[#111111] dark:hover:text-white'
+              }`}
+            >
+              Fixed + Extra
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#EAE4D3]/80 dark:border-[#242424] text-[11px] text-neutral-500 dark:text-neutral-400">
+          <span>
+            Salary stays fixed across all 12 months. Additional income is optional per month below.
           </span>
-        </p>
-        <div className="inline-flex items-center rounded-xl border border-[#EAE4D3] dark:border-[#242424] bg-white dark:bg-[#0D0B06] p-0.5 self-start sm:self-auto">
-          <button
-            type="button"
-            onClick={() => setIncomeBasis('earned')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-              activeIncomeBasis === 'earned'
-                ? 'bg-[#D4AF37] text-black'
-                : 'text-neutral-600 dark:text-neutral-400 hover:text-[#111111] dark:hover:text-white'
-            }`}
-          >
-            Income Earned
-          </button>
-          <button
-            type="button"
-            onClick={() => setIncomeBasis('salary')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-              activeIncomeBasis === 'salary'
-                ? 'bg-[#D4AF37] text-black'
-                : 'text-neutral-600 dark:text-neutral-400 hover:text-[#111111] dark:hover:text-white'
-            }`}
-          >
-            Expected Salary
-          </button>
+          <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+            <span>
+              Fixed:{' '}
+              <strong className="text-[#111111] dark:text-white">
+                {formatCurrency(annualTotals.plannedSalaryIncome, preferences.currency)}
+              </strong>
+            </span>
+            <span>
+              Extra:{' '}
+              <strong className="text-[#96771B] dark:text-[#D4AF37]">
+                {formatCurrency(annualTotals.plannedAdditionalIncome, preferences.currency)}
+              </strong>
+            </span>
+          </div>
         </div>
       </div>
 
@@ -944,7 +1217,7 @@ export const YearPlanner: React.FC = () => {
           <p className="text-xs font-medium text-[#D4AF37]">
             {activeIncomeBasis === 'earned'
               ? 'Planned Annual Income (Earned)'
-              : 'Planned Annual Income (Salary)'}
+              : 'Planned Annual Income (Fixed + Extra)'}
           </p>
           <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-white">
             {formatCurrency(annualTotals.plannedIncome, preferences.currency)}
@@ -952,16 +1225,22 @@ export const YearPlanner: React.FC = () => {
           <p className="mt-1 text-[11px] font-mono tabular-nums text-neutral-300">
             {activeIncomeBasis === 'earned' && earnedStats.monthsWithEarned > 0
               ? `Avg ${formatCurrency(earnedStats.avgMonthlyEarned, preferences.currency)}/mo · Earned YTD: ${formatCurrency(earnedStats.totalEarned, preferences.currency)}`
-              : `Earned YTD: ${formatCurrency(annualTotals.actualIncome, preferences.currency)}`}
+              : `Fixed ${formatCurrency(annualTotals.plannedSalaryIncome, preferences.currency)} · Extra ${formatCurrency(annualTotals.plannedAdditionalIncome, preferences.currency)}`}
           </p>
-          {activeIncomeBasis === 'salary' && earnedStats.annualizedFromEarned > 0 && (
+          {activeIncomeBasis === 'salary' && (
             <p className="mt-0.5 text-[11px] font-mono tabular-nums text-[#F3D675]">
-              Earned pace: {formatCurrency(earnedStats.annualizedFromEarned, preferences.currency)}/yr
+              Earned YTD: {formatCurrency(annualTotals.actualIncome, preferences.currency)}
+              {annualTotals.actualAdditionalIncome > 0
+                ? ` (${formatCurrency(annualTotals.actualAdditionalIncome, preferences.currency)} extra)`
+                : ''}
             </p>
           )}
-          {activeIncomeBasis === 'earned' && annualTotals.plannedSalaryIncome > 0 && (
+          {activeIncomeBasis === 'earned' && annualTotals.plannedTotalIncome > 0 && (
             <p className="mt-0.5 text-[11px] font-mono tabular-nums text-neutral-400">
-              Salary plan: {formatCurrency(annualTotals.plannedSalaryIncome, preferences.currency)}/yr
+              Plan: {formatCurrency(annualTotals.plannedTotalIncome, preferences.currency)}/yr
+              {annualTotals.plannedAdditionalIncome > 0
+                ? ` (incl. ${formatCurrency(annualTotals.plannedAdditionalIncome, preferences.currency)} extra)`
+                : ' (fixed only)'}
             </p>
           )}
         </div>
@@ -1232,30 +1511,26 @@ export const YearPlanner: React.FC = () => {
                 </td>
               </tr>
 
-              {/* Expected Salary Row */}
+              {/* Fixed Salary Row (always synced across all 12 months) */}
               <tr className="hover:bg-[#FFFBF0]/60 dark:hover:bg-[#141414]/60">
                 <td className="sticky left-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-2 border-r border-[#EAE4D3] dark:border-[#242424]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#111111] dark:text-white">
-                      Expected Salary
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopySalaryAcrossYear()}
-                      className="p-1 rounded text-neutral-400 hover:text-[#96771B] dark:hover:text-[#D4AF37] cursor-pointer"
-                      title={`Copy ${MONTH_SHORT[Math.max(0, activeMonthIndex)]} salary across all 12 months`}
-                      aria-label="Copy salary across year"
-                    >
-                      <ArrowRightToLine className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="min-w-0">
+                    <div className="inline-flex items-center gap-1.5 font-semibold text-[#111111] dark:text-white leading-tight">
+                      <Lock className="w-3 h-3 text-[#D4AF37]" />
+                      <span>Fixed Salary</span>
+                    </div>
+                    <div className="text-[10px] uppercase tracking-wider text-[#96771B] dark:text-[#D4AF37]/80">
+                      Fixed · all 12 mo
+                    </div>
                   </div>
                 </td>
                 {monthKeys.map((mk, idx) => {
                   const rawVal =
-                    salaryDrafts[mk] !== undefined
-                      ? salaryDrafts[mk]
-                      : String(salaryConfigByMonth.get(mk)?.expectedSalary ?? '');
-                  const actualInc = actuals.incomeByMonth.get(mk) ?? 0;
+                    fixedSalaryDraft !== null
+                      ? fixedSalaryDraft
+                      : fixedBaseSalary > 0
+                      ? String(fixedBaseSalary)
+                      : '';
                   return (
                     <td
                       key={mk}
@@ -1267,16 +1542,11 @@ export const YearPlanner: React.FC = () => {
                         type="number"
                         min="0"
                         step="any"
-                        value={rawVal === '0' && salaryDrafts[mk] === undefined ? '' : rawVal}
+                        value={rawVal}
                         placeholder="0"
-                        aria-label={`Expected salary for ${MONTH_FULL[idx]} ${year}`}
-                        onChange={(e) =>
-                          setSalaryDrafts((prev) => ({
-                            ...prev,
-                            [mk]: e.target.value,
-                          }))
-                        }
-                        onBlur={() => void commitSalary(mk)}
+                        aria-label={`Fixed salary for ${MONTH_FULL[idx]} ${year} (updates all 12 months)`}
+                        onChange={(e) => setFixedSalaryDraft(e.target.value)}
+                        onBlur={() => void commitFixedSalary()}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             (e.target as HTMLInputElement).blur();
@@ -1284,47 +1554,142 @@ export const YearPlanner: React.FC = () => {
                         }}
                         className="w-full text-right rounded-lg bg-transparent hover:bg-[#FFFBF0] dark:hover:bg-[#161616] focus:bg-white dark:focus:bg-black border border-transparent hover:border-[#EAE4D3] dark:hover:border-[#2A2A2A] focus:border-[#D4AF37] px-2 py-1 font-mono tabular-nums text-[#111111] dark:text-white focus:outline-none"
                       />
-                      {actualInc > 0 && (
-                        <div className="text-right pr-2 text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
-                          Act: {formatCurrency(actualInc, preferences.currency, true).replace(`${preferences.currency} `, '')}
-                        </div>
-                      )}
                     </td>
                   );
                 })}
                 <td className="sticky right-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-2 text-right font-mono tabular-nums font-bold text-[#111111] dark:text-white border-l border-[#EAE4D3] dark:border-[#242424]">
-                  <div>{formatCurrency(annualTotals.plannedSalaryIncome, preferences.currency)}</div>
-                  {annualTotals.actualIncome > 0 && (
+                  {formatCurrency(annualTotals.plannedSalaryIncome, preferences.currency)}
+                </td>
+              </tr>
+
+              {/* Additional Income Row (optional / not fixed — live from Income Ledger + optional estimate) */}
+              <tr className="hover:bg-[#FFFBF0]/60 dark:hover:bg-[#141414]/60">
+                <td className="sticky left-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-2 border-r border-[#EAE4D3] dark:border-[#242424]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#111111] dark:text-white leading-tight">
+                        Additional Income
+                      </div>
+                      <div className="text-[10px] uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                        Optional · synced w/ Ledger
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openRecordExtraModal()}
+                        className="p-1 rounded text-[#96771B] dark:text-[#D4AF37] hover:bg-[#D4AF37]/15 cursor-pointer"
+                        title="Record additional income to Income Ledger"
+                        aria-label="Record additional income"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      {annualTotals.manualAdditionalIncomeTotal > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearAdditionalIncome}
+                          className="p-1 rounded text-neutral-400 hover:text-red-500 cursor-pointer"
+                          title="Clear manual additional income estimates for this year"
+                          aria-label="Clear additional income estimates"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </td>
+                {monthKeys.map((mk, idx) => {
+                  const storedVal = additionalIncomeMap[mk] ?? 0;
+                  const actualExtra = actuals.additionalIncomeActualByMonth.get(mk) ?? 0;
+                  const effectiveVal = getEffectiveAdditionalIncome(mk);
+                  const rawVal =
+                    additionalDrafts[mk] !== undefined
+                      ? additionalDrafts[mk]
+                      : effectiveVal > 0
+                      ? String(effectiveVal)
+                      : '';
+                  const showingLedgerValue =
+                    additionalDrafts[mk] === undefined &&
+                    actualExtra > 0 &&
+                    actualExtra >= storedVal;
+                  return (
+                    <td
+                      key={mk}
+                      className={`px-1.5 py-1.5 align-top ${
+                        idx === activeMonthIndex ? 'bg-[#D4AF37]/5' : ''
+                      }`}
+                    >
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={rawVal}
+                        placeholder="0"
+                        aria-label={`Optional additional income for ${MONTH_FULL[idx]} ${year}`}
+                        onChange={(e) =>
+                          setAdditionalDrafts((prev) => ({
+                            ...prev,
+                            [mk]: e.target.value,
+                          }))
+                        }
+                        onBlur={() => commitAdditionalIncome(mk)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            (e.target as HTMLInputElement).blur();
+                          }
+                        }}
+                        className={`w-full text-right rounded-lg bg-transparent hover:bg-[#FFFBF0] dark:hover:bg-[#161616] focus:bg-white dark:focus:bg-black border ${
+                          showingLedgerValue
+                            ? 'border-[#D4AF37]/40 font-semibold'
+                            : 'border-dashed border-[#EAE4D3] dark:border-[#2A2A2A]'
+                        } focus:border-[#D4AF37] px-2 py-1 font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37] placeholder:text-neutral-400/70 focus:outline-none`}
+                      />
+                      {actualExtra > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updatePreferences({ selectedMonth: mk });
+                            setRoute('income');
+                          }}
+                          className="block w-full text-right pr-2 text-[10px] font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                          title={`View ${MONTH_FULL[idx]} additional income in Income Ledger`}
+                        >
+                          Ledger: {formatCurrency(actualExtra, preferences.currency, true).replace(`${preferences.currency} `, '')}
+                        </button>
+                      )}
+                    </td>
+                  );
+                })}
+                <td className="sticky right-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-2 text-right font-mono tabular-nums font-semibold text-[#96771B] dark:text-[#D4AF37] border-l border-[#EAE4D3] dark:border-[#242424]">
+                  <div>
+                    {formatCurrency(annualTotals.plannedAdditionalIncome, preferences.currency)}
+                  </div>
+                  {annualTotals.actualAdditionalIncome > 0 && (
                     <div className="text-[10px] font-normal text-neutral-500 dark:text-neutral-400">
-                      Act: {formatCurrency(annualTotals.actualIncome, preferences.currency)}
+                      Ledger: {formatCurrency(annualTotals.actualAdditionalIncome, preferences.currency)}
                     </div>
                   )}
                 </td>
               </tr>
 
-              {/* Actual / Projected Income (Earned Basis) Row */}
+              {/* Total Planned Income Row (Fixed Salary + Optional Additional Income) */}
               <tr className="bg-[#FFFBF0]/50 dark:bg-[#12100B]/60">
                 <td className="sticky left-0 z-10 bg-[#FFFBF0] dark:bg-[#12100B] px-4 py-2 border-r border-[#EAE4D3] dark:border-[#242424]">
                   <span className="font-semibold text-[#96771B] dark:text-[#D4AF37]">
                     {activeIncomeBasis === 'earned'
                       ? 'Annual Income (Earned)'
-                      : 'Actual Income Earned'}
+                      : 'Total Planned Income'}
                   </span>
                 </td>
                 {monthlyData.map((m, idx) => {
                   const hasEarned = m.actualIncome > 0;
-                  const value =
-                    activeIncomeBasis === 'earned' ? m.plannedIncome : m.actualIncome;
+                  const value = m.plannedIncome;
                   return (
                     <td
                       key={m.monthKey}
                       className={`px-3.5 py-2 text-right font-mono tabular-nums ${
                         idx === activeMonthIndex ? 'bg-[#D4AF37]/10' : ''
-                      } ${
-                        hasEarned
-                          ? 'font-semibold text-[#111111] dark:text-white'
-                          : 'text-neutral-500 dark:text-neutral-400'
-                      }`}
+                      } font-semibold text-[#111111] dark:text-white`}
                     >
                       {value > 0
                         ? formatCurrency(value, preferences.currency).replace(
@@ -1341,14 +1706,36 @@ export const YearPlanner: React.FC = () => {
                   );
                 })}
                 <td className="sticky right-0 z-10 bg-[#FFFBF0] dark:bg-[#12100B] px-4 py-2 text-right font-mono tabular-nums font-bold text-[#96771B] dark:text-[#D4AF37] border-l border-[#EAE4D3] dark:border-[#242424]">
-                  {formatCurrency(
-                    activeIncomeBasis === 'earned'
-                      ? annualTotals.plannedIncome
-                      : annualTotals.actualIncome,
-                    preferences.currency
-                  )}
+                  {formatCurrency(annualTotals.plannedIncome, preferences.currency)}
                 </td>
               </tr>
+
+              {/* Actual Income Logged Row (reference when planning Fixed + Extra) */}
+              {activeIncomeBasis === 'salary' && annualTotals.actualIncome > 0 && (
+                <tr className="bg-white/60 dark:bg-[#0D0B06]/60">
+                  <td className="sticky left-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-1.5 border-r border-[#EAE4D3] dark:border-[#242424] text-neutral-500 dark:text-neutral-400">
+                    Actual Income Logged
+                  </td>
+                  {monthlyData.map((m, idx) => (
+                    <td
+                      key={m.monthKey}
+                      className={`px-3.5 py-1.5 text-right font-mono tabular-nums text-neutral-500 dark:text-neutral-400 ${
+                        idx === activeMonthIndex ? 'bg-[#D4AF37]/5' : ''
+                      }`}
+                    >
+                      {m.actualIncome > 0
+                        ? formatCurrency(m.actualIncome, preferences.currency).replace(
+                            `${preferences.currency} `,
+                            ''
+                          )
+                        : '—'}
+                    </td>
+                  ))}
+                  <td className="sticky right-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-1.5 text-right font-mono tabular-nums font-semibold text-neutral-600 dark:text-neutral-300 border-l border-[#EAE4D3] dark:border-[#242424]">
+                    {formatCurrency(annualTotals.actualIncome, preferences.currency)}
+                  </td>
+                </tr>
+              )}
 
               {/* Pay Day Row */}
               <tr className="hover:bg-[#FFFBF0]/60 dark:hover:bg-[#141414]/60">
@@ -1971,6 +2358,136 @@ export const YearPlanner: React.FC = () => {
                   className="px-5 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#C19F33] text-black text-sm font-semibold cursor-pointer"
                 >
                   {creatingCat ? 'Adding...' : 'Add Category'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Record Additional Income Modal (writes directly to Income Ledger) */}
+      {extraModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#0B0B0B] border border-[#EAE4D3] dark:border-[#242424] p-6 shadow-2xl">
+            <div className="flex items-center justify-between pb-4 border-b border-[#EAE4D3] dark:border-[#242424]">
+              <div>
+                <h2 className="text-lg font-semibold text-[#111111] dark:text-white">
+                  Record Additional Income
+                </h2>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                  Saves to your Income Ledger and updates this Year Planner immediately.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExtraModalOpen(false)}
+                className="p-2 rounded-lg text-neutral-500 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveExtraIncome} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1">
+                  Description *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={extraDesc}
+                  onChange={(e) => setExtraDesc(e.target.value)}
+                  placeholder="e.g., Freelance project, bonus, side hustle"
+                  className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3.5 py-2.5 text-sm text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1">
+                    Amount ({preferences.currency}) *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="any"
+                    required
+                    value={extraAmount}
+                    onChange={(e) => setExtraAmount(e.target.value)}
+                    className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3.5 py-2.5 text-sm font-mono tabular-nums text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1">
+                    Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={extraDate}
+                    onChange={(e) => setExtraDate(e.target.value)}
+                    className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3.5 py-2.5 text-sm font-mono text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1">
+                    Category
+                  </label>
+                  <select
+                    value={extraCategory}
+                    onChange={(e) => setExtraCategory(e.target.value as IncomeCategory)}
+                    className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3.5 py-2.5 text-sm text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                  >
+                    {INCOME_CATEGORIES.filter((c) => c !== 'Salary').map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1">
+                    Payment Method
+                  </label>
+                  <select
+                    value={extraMethod}
+                    onChange={(e) => setExtraMethod(e.target.value as PaymentMethod)}
+                    className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3.5 py-2.5 text-sm text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                  >
+                    {PAYMENT_METHODS.map((pm) => (
+                      <option key={pm} value={pm}>
+                        {pm}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1">
+                  Notes
+                </label>
+                <input
+                  type="text"
+                  value={extraNotes}
+                  onChange={(e) => setExtraNotes(e.target.value)}
+                  className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3.5 py-2.5 text-sm text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setExtraModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-[#EAE4D3] dark:border-[#242424] text-sm font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingExtra}
+                  className="px-5 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#C19F33] disabled:opacity-50 text-black text-sm font-semibold cursor-pointer"
+                >
+                  {savingExtra ? 'Saving...' : 'Save Additional Income'}
                 </button>
               </div>
             </form>
