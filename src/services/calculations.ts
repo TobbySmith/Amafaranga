@@ -277,9 +277,11 @@ export function calculateSavingsGoalMetrics(
     const totalWithdrawn = goalTxs
       .filter((t) => t.type === 'withdrawal')
       .reduce((sum, t) => sum + t.amount, 0);
-    const currentBalance = Math.max(0, totalSaved - totalWithdrawn);
+    const currentBalance = totalSaved - totalWithdrawn;
     const completionPct =
-      goal.targetAmount > 0 ? Math.min(100, (currentBalance / goal.targetAmount) * 100) : 0;
+      goal.targetAmount > 0
+        ? Math.max(0, Math.min(100, (currentBalance / goal.targetAmount) * 100))
+        : 0;
 
     let estimatedMonthsToTarget: number | null = null;
     if (goal.targetAmount > currentBalance && goal.plannedMonthlyContribution > 0) {

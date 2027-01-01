@@ -29,8 +29,13 @@ export const SavingsSplitChart: React.FC<SavingsSplitChartProps> = ({
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const palette = isDark ? SPLIT_COLORS_DARK : SPLIT_COLORS_LIGHT;
   const totalBalance = slices.reduce((sum, s) => sum + s.value, 0);
+  const positiveTotal = slices.reduce((sum, s) => sum + Math.max(0, s.value), 0);
+  const chartData = slices.map((s) => ({
+    ...s,
+    chartValue: Math.max(0, s.value),
+  }));
 
-  if (totalBalance <= 0) {
+  if (positiveTotal <= 0 && totalBalance === 0) {
     return (
       <div className="h-[260px] flex items-center justify-center text-sm text-neutral-500 dark:text-neutral-400 text-center px-4">
         Deposit into Personal, Emergency Fund, or Entertainment to see your live total savings breakdown.
@@ -47,8 +52,8 @@ export const SavingsSplitChart: React.FC<SavingsSplitChartProps> = ({
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
             <Pie
-              data={slices}
-              dataKey="value"
+              data={chartData}
+              dataKey="chartValue"
               nameKey="name"
               cx="50%"
               cy="50%"
@@ -61,7 +66,7 @@ export const SavingsSplitChart: React.FC<SavingsSplitChartProps> = ({
               onMouseEnter={(_, idx) => setActiveIndex(idx)}
               onMouseLeave={() => setActiveIndex(null)}
             >
-              {slices.map((entry, idx) => {
+              {chartData.map((entry, idx) => {
                 const dimmed = activeIndex !== null && activeIndex !== idx;
                 return (
                   <Cell
@@ -107,7 +112,8 @@ export const SavingsSplitChart: React.FC<SavingsSplitChartProps> = ({
 
       <div className="space-y-3">
         {slices.map((slice, idx) => {
-          const ratio = totalBalance > 0 ? slice.value / totalBalance : 0;
+          const ratio =
+            positiveTotal > 0 ? Math.max(0, slice.value) / positiveTotal : 0;
           const color = palette[idx % palette.length];
           const isHovered = activeIndex === idx;
           return (
