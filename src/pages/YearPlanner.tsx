@@ -1379,10 +1379,10 @@ export const YearPlanner: React.FC = () => {
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
               <div>
                 <h2 className="text-base font-semibold text-[#111111] dark:text-white">
-                  Savings Pool ({preferences.currency}) — Live Sync with Year Planner
+                  Total Savings ({preferences.currency}) — Personal + Emergency + Entertainment
                 </h2>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                  {MONTH_FULL[refIdx]} {year} total savings:{' '}
+                  {MONTH_FULL[refIdx]} {year} sum of all 3:{' '}
                   <span className="font-mono tabular-nums font-semibold text-[#96771B] dark:text-[#D4AF37]">
                     {formatCurrency(refMonthTotalSavings, preferences.currency)}
                   </span>{' '}

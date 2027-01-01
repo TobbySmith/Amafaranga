@@ -12,6 +12,12 @@ import type { PeriodSummary } from '../../services/calculations';
 import type { CurrencyCode } from '../../types/finance';
 import { formatCurrency } from '../../utils/formatters';
 
+export interface SavingsBucketSummary {
+  id: string;
+  name: string;
+  amount: number;
+}
+
 interface OverviewCardsProps {
   summary: PeriodSummary;
   comparisons: {
@@ -25,7 +31,9 @@ interface OverviewCardsProps {
   showComparisons: boolean;
   totalBudgeted?: number;
   totalBudgetSpent?: number;
+  savingsBreakdown?: SavingsBucketSummary[];
   onOpenBudget?: () => void;
+  onOpenSavings?: () => void;
 }
 
 function DeltaLabel({
@@ -64,18 +72,31 @@ export const OverviewCards: React.FC<OverviewCardsProps> = ({
   showComparisons,
   totalBudgeted = 0,
   totalBudgetSpent = 0,
+  savingsBreakdown = [],
   onOpenBudget,
+  onOpenSavings,
 }) => {
   const totalOutflow = summary.totalExpenses + Math.max(0, summary.netSavings);
   const allocationBase = Math.max(summary.totalIncome, totalOutflow, 1);
 
   const hasBudget = totalBudgeted > 0;
   const remainingBudget = totalBudgeted - totalBudgetSpent;
-  const incomeBaseForBudget =
+  const incomeBaseForPlan =
     summary.totalIncome > 0 ? summary.totalIncome : summary.expectedSalary;
   const usingFixedSalaryBase = summary.totalIncome <= 0 && summary.expectedSalary > 0;
-  const remainingAfterBudget =
-    incomeBaseForBudget - totalBudgeted - Math.max(0, summary.netSavings);
+  const totalSavingsOfThree =
+    savingsBreakdown.length > 0
+      ? savingsBreakdown.reduce((sum, b) => sum + b.amount, 0)
+      : summary.netSavings;
+  const deductedSavings = Math.max(0, totalSavingsOfThree);
+  const remainingAfterPlan = hasBudget
+    ? incomeBaseForPlan - totalBudgeted - deductedSavings
+    : incomeBaseForPlan - summary.totalExpenses - deductedSavings;
+  const showLiveBreakdownStrip =
+    hasBudget ||
+    totalSavingsOfThree !== 0 ||
+    summary.totalExpenses > 0 ||
+    incomeBaseForPlan > 0;
 
   const expPct = Math.min(100, (summary.totalExpenses / allocationBase) * 100);
   const savPct = Math.min(
@@ -110,9 +131,9 @@ export const OverviewCards: React.FC<OverviewCardsProps> = ({
     },
     {
       label: 'Total Savings',
-      amount: summary.netSavings,
+      amount: totalSavingsOfThree,
       change: showComparisons ? comparisons.savings : null,
-      sub: 'Unified 3-split net',
+      sub: 'Personal + Emergency + Ent.',
       icon: PiggyBank,
     },
   ];
@@ -144,10 +165,21 @@ export const OverviewCards: React.FC<OverviewCardsProps> = ({
               )}
             </div>
             <p className="mt-2 text-3xl sm:text-4xl font-bold font-mono tabular-nums tracking-tight text-white">
-              {formatCurrency(summary.remainingBalance, currency)}
+              {formatCurrency(
+                hasBudget || usingFixedSalaryBase
+                  ? remainingAfterPlan
+                  : summary.remainingBalance,
+                currency
+              )}
             </p>
             <p className="mt-1.5 text-xs text-neutral-300">
-              Available after expenses and savings allocations
+              {hasBudget
+                ? usingFixedSalaryBase
+                  ? 'Fixed salary minus planned budget & total savings (3 accounts)'
+                  : 'Income minus planned budget & total savings (3 accounts)'
+                : usingFixedSalaryBase
+                ? 'Fixed salary minus expenses & total savings (3 accounts)'
+                : 'Available after expenses and total savings (3 accounts)'}
             </p>
           </div>
 
@@ -192,56 +224,75 @@ export const OverviewCards: React.FC<OverviewCardsProps> = ({
           </div>
         </div>
 
-        {/* Real-Time Balance After Budget Strip */}
-        {hasBudget && (
+        {/* Real-Time Total Savings (Sum of 3) + Budget + Remaining Balance Strip */}
+        {showLiveBreakdownStrip && (
           <div className="relative mt-5 pt-4 border-t border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <p className="text-[11px] font-medium text-neutral-400">
-                Planned Budget
-              </p>
-              <p className="mt-0.5 text-base font-bold font-mono tabular-nums text-white">
-                {formatCurrency(totalBudgeted, currency)}
-              </p>
-              <p className="text-[10px] font-mono tabular-nums text-neutral-400">
-                Spent: {formatCurrency(totalBudgetSpent, currency)}
-              </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-medium text-neutral-400">
+                  Total Savings (3 Accounts)
+                </p>
+                <p className="mt-0.5 text-base font-bold font-mono tabular-nums text-[#F3D675]">
+                  {formatCurrency(totalSavingsOfThree, currency)}
+                </p>
+                <p className="text-[10px] font-mono tabular-nums text-neutral-400">
+                  {savingsBreakdown.length > 0
+                    ? savingsBreakdown
+                        .map(
+                          (b) =>
+                            `${b.name === 'Emergency Fund' ? 'Emerg.' : b.name === 'Entertainment' ? 'Ent.' : b.name}: ${formatCurrency(b.amount, currency, true).replace(`${currency} `, '')}`
+                        )
+                        .join(' · ')
+                    : 'Personal + Emergency + Entertainment'}
+                </p>
+              </div>
+              {onOpenSavings && (
+                <button
+                  type="button"
+                  onClick={onOpenSavings}
+                  className="text-[11px] font-semibold text-[#D4AF37] hover:underline whitespace-nowrap cursor-pointer shrink-0 pt-0.5"
+                >
+                  Savings →
+                </button>
+              )}
             </div>
 
             <div>
               <p className="text-[11px] font-medium text-neutral-400">
-                Budget Remaining
+                {hasBudget ? 'Planned Budget' : 'Total Expenses'}
               </p>
-              <p
-                className={`mt-0.5 text-base font-bold font-mono tabular-nums ${
-                  remainingBudget < 0 ? 'text-red-400' : 'text-[#F3D675]'
-                }`}
-              >
-                {formatCurrency(remainingBudget, currency)}
+              <p className="mt-0.5 text-base font-bold font-mono tabular-nums text-white">
+                {formatCurrency(hasBudget ? totalBudgeted : summary.totalExpenses, currency)}
               </p>
-              <p className="text-[10px] text-neutral-400">
-                {remainingBudget < 0
-                  ? 'Over planned budget'
-                  : 'Left to spend from budget'}
+              <p className="text-[10px] font-mono tabular-nums text-neutral-400">
+                {hasBudget ? (
+                  <>
+                    Spent: {formatCurrency(totalBudgetSpent, currency)} · Left:{' '}
+                    <span className={remainingBudget < 0 ? 'text-red-400' : 'text-[#F3D675]'}>
+                      {formatCurrency(remainingBudget, currency)}
+                    </span>
+                  </>
+                ) : (
+                  'Direct spending this period'
+                )}
               </p>
             </div>
 
             <div className="flex items-start justify-between gap-2">
               <div>
                 <p className="text-[11px] font-medium text-neutral-400">
-                  Balance After Budget &amp; Savings
+                  Remaining Balance
                 </p>
                 <p
                   className={`mt-0.5 text-base font-bold font-mono tabular-nums ${
-                    remainingAfterBudget < 0 ? 'text-red-400' : 'text-[#D4AF37]'
+                    remainingAfterPlan < 0 ? 'text-red-400' : 'text-[#D4AF37]'
                   }`}
                 >
-                  {formatCurrency(remainingAfterBudget, currency)}
+                  {formatCurrency(remainingAfterPlan, currency)}
                 </p>
                 <p className="text-[10px] text-neutral-400">
-                  {usingFixedSalaryBase
-                    ? 'Based on fixed monthly salary'
-                    : incomeBaseForBudget > 0
-                    ? 'Income minus budget & savings'
+                  {incomeBaseForPlan > 0
+                    ? `After ${hasBudget ? 'budget' : 'expenses'} & all 3 savings`
                     : 'Set salary or log income'}
                 </p>
               </div>
@@ -251,7 +302,7 @@ export const OverviewCards: React.FC<OverviewCardsProps> = ({
                   onClick={onOpenBudget}
                   className="text-[11px] font-semibold text-[#D4AF37] hover:underline whitespace-nowrap cursor-pointer shrink-0 pt-0.5"
                 >
-                  Edit Budget →
+                  {hasBudget ? 'Edit Budget →' : 'Set Budget →'}
                 </button>
               )}
             </div>

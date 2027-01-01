@@ -33,7 +33,7 @@ export const SavingsSplitChart: React.FC<SavingsSplitChartProps> = ({
   if (totalBalance <= 0) {
     return (
       <div className="h-[260px] flex items-center justify-center text-sm text-neutral-500 dark:text-neutral-400 text-center px-4">
-        Deposit into your unified savings account to see your live split across Personal, Emergency Fund, and Entertainment.
+        Deposit into Personal, Emergency Fund, or Entertainment to see your live total savings breakdown.
       </div>
     );
   }
@@ -93,7 +93,7 @@ export const SavingsSplitChart: React.FC<SavingsSplitChartProps> = ({
         {/* Center Readout */}
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-6">
           <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 truncate max-w-[120px]">
-            {activeSlice ? activeSlice.name : 'Unified Total'}
+            {activeSlice ? activeSlice.name : 'Total Savings'}
           </span>
           <span className="text-sm font-bold font-mono tabular-nums text-[#111111] dark:text-white mt-0.5">
             {formatCurrency(
@@ -102,17 +102,12 @@ export const SavingsSplitChart: React.FC<SavingsSplitChartProps> = ({
               true
             )}
           </span>
-          {activeSlice && (
-            <span className="text-[11px] font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37]">
-              {((activeSlice.value / totalBalance) * 100).toFixed(1)}%
-            </span>
-          )}
         </div>
       </div>
 
       <div className="space-y-3">
         {slices.map((slice, idx) => {
-          const pct = (slice.value / totalBalance) * 100;
+          const ratio = totalBalance > 0 ? slice.value / totalBalance : 0;
           const color = palette[idx % palette.length];
           const isHovered = activeIndex === idx;
           return (
@@ -143,19 +138,14 @@ export const SavingsSplitChart: React.FC<SavingsSplitChartProps> = ({
                     {slice.name}
                   </span>
                 </div>
-                <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
-                  <span className="text-neutral-500 dark:text-neutral-400">
-                    {pct.toFixed(1)}%
-                  </span>
-                  <span className="font-semibold text-[#111111] dark:text-white">
-                    {formatCurrency(slice.value, currency)}
-                  </span>
-                </div>
+                <span className="font-mono tabular-nums font-semibold text-[#111111] dark:text-white shrink-0">
+                  {formatCurrency(slice.value, currency)}
+                </span>
               </div>
               <div className="mt-2 h-1.5 w-full rounded-full bg-[#F5EFE0] dark:bg-[#1A1A1A] overflow-hidden">
                 <motion.div
                   initial={{ scaleX: 0 }}
-                  animate={{ scaleX: Math.min(1, pct / 100) }}
+                  animate={{ scaleX: Math.min(1, Math.max(0, ratio)) }}
                   transition={{
                     duration: 0.75,
                     delay: 0.1 + idx * 0.08,
@@ -168,6 +158,15 @@ export const SavingsSplitChart: React.FC<SavingsSplitChartProps> = ({
             </motion.div>
           );
         })}
+
+        <div className="pt-2 border-t border-[#EAE4D3] dark:border-[#242424] flex items-center justify-between px-1 text-xs">
+          <span className="font-medium text-neutral-600 dark:text-neutral-400">
+            Total of all 3
+          </span>
+          <span className="font-bold font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37]">
+            {formatCurrency(totalBalance, currency)}
+          </span>
+        </div>
       </div>
     </ChartFrame>
   );

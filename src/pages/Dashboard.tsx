@@ -196,6 +196,24 @@ export const Dashboard: React.FC = () => {
     );
   }, [finance.savingsGoals, finance.savingsTransactions]);
 
+  const periodSavingsBreakdown = useMemo(() => {
+    const filtered = filterByDateRange(
+      finance.savingsTransactions,
+      range.start,
+      range.end
+    );
+    const byGoal = new Map<string, number>();
+    for (const tx of filtered) {
+      const delta = tx.type === 'contribution' ? tx.amount : -tx.amount;
+      byGoal.set(tx.goalId, (byGoal.get(tx.goalId) ?? 0) + delta);
+    }
+    return UNIFIED_SAVINGS_BUCKETS.map((b) => ({
+      id: b.id,
+      name: b.name,
+      amount: byGoal.get(b.id) ?? 0,
+    }));
+  }, [finance.savingsTransactions, range.start, range.end]);
+
   const recentTransactions = useMemo(() => {
     return buildUnifiedTransactions({
       expenses: finance.expenseTransactions,
@@ -412,7 +430,9 @@ export const Dashboard: React.FC = () => {
         showComparisons={preferences.datePreset === 'this_month'}
         totalBudgeted={totalBudgeted}
         totalBudgetSpent={totalBudgetSpent}
+        savingsBreakdown={periodSavingsBreakdown}
         onOpenBudget={() => setRoute('budget')}
+        onOpenSavings={() => setRoute('savings')}
       />
 
       {/* Annual Plan Snapshot */}
@@ -619,7 +639,7 @@ export const Dashboard: React.FC = () => {
               <section className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 p-6">
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="text-sm font-semibold text-[#111111] dark:text-white">
-                    Unified Savings Split
+                    Total Savings Breakdown
                   </h3>
                   <button
                     type="button"
