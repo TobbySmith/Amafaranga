@@ -1,4 +1,4 @@
-import { db } from '../database/db';
+import { db, reconcileUnifiedSavingsGoals } from '../database/db';
 import type {
   CreditorCategory,
   CreditorRecord,
@@ -245,17 +245,26 @@ export async function addSavingsTransaction(input: {
   assertPositiveAmount(input.amount);
   assertValidDate(input.date);
 
+  let goal = await db.savingsGoals.get(input.goalId);
+  if (!goal) {
+    await reconcileUnifiedSavingsGoals();
+    goal = await db.savingsGoals.get(input.goalId);
+  }
+  const resolvedGoalId = goal ? goal.id : input.goalId;
+
   if (input.type === 'withdrawal') {
     const existingTxs = await db.savingsTransactions
       .where('goalId')
-      .equals(input.goalId)
+      .equals(resolvedGoalId)
       .toArray();
     const balance = existingTxs.reduce(
       (sum, t) => sum + (t.type === 'contribution' ? t.amount : -t.amount),
       0
     );
     if (input.amount > balance) {
-      throw new Error('Withdrawal exceeds available balance in this savings split.');
+      throw new Error(
+        `Withdrawal exceeds available balance in ${goal?.name ?? 'this savings split'}.`
+      );
     }
   }
 
@@ -263,7 +272,7 @@ export async function addSavingsTransaction(input: {
   const tx: SavingsTransaction = {
     id: generateId('sav'),
     transactionCode: generateTransactionCode('SAV'),
-    goalId: input.goalId,
+    goalId: resolvedGoalId,
     type: input.type,
     amount: input.amount,
     date: input.date,
@@ -350,6 +359,20 @@ export async function updateSavingsTransaction(
 
   assertPositiveAmount(next.amount);
   assertValidDate(next.date);
+
+  if (next.type === 'withdrawal') {
+    const existingTxs = await db.savingsTransactions
+      .where('goalId')
+      .equals(next.goalId)
+      .toArray();
+    const availableWithoutSelf = existingTxs
+      .filter((t) => t.id !== existing.id)
+      .reduce((sum, t) => sum + (t.type === 'contribution' ? t.amount : -t.amount), 0);
+    if (next.amount > availableWithoutSelf) {
+      throw new Error('Updated withdrawal exceeds available balance in this savings split.');
+    }
+  }
+
   await db.savingsTransactions.put(next);
   notifyLocalSync('finance');
 }

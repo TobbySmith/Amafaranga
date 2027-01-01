@@ -883,10 +883,7 @@ export async function syncAllWithSupabase(userId: string): Promise<void> {
     if (rem && loc) {
       if (rem.updatedAt > loc.updatedAt) {
         goalsToLocal.push(rem);
-      } else if (
-        loc.updatedAt > rem.updatedAt &&
-        (loc.targetAmount > 0 || loc.plannedMonthlyContribution > 0)
-      ) {
+      } else if (loc.updatedAt > rem.updatedAt) {
         goalsToPush.push(loc);
       }
     } else if (rem && !loc) {

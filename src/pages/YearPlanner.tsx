@@ -16,7 +16,11 @@ import {
   YearCashflowChart,
   type YearPlannerChartPoint,
 } from '../components/charts/YearCashflowChart';
-import { INCOME_CATEGORIES, PAYMENT_METHODS } from '../database/schema';
+import {
+  INCOME_CATEGORIES,
+  PAYMENT_METHODS,
+  UNIFIED_SAVINGS_BUCKETS,
+} from '../database/schema';
 import { useApp } from '../hooks/useAppContext';
 import {
   createBudgetCategory,
@@ -237,6 +241,7 @@ export const YearPlanner: React.FC = () => {
     const expenseByMonth = new Map<string, number>();
     const expenseByMonthCat = new Map<string, number>();
     const savingsNetByMonth = new Map<string, number>();
+    const savingsNetByMonthGoal = new Map<string, number>();
 
     const yearPrefix = `${year}-`;
 
@@ -265,6 +270,8 @@ export const YearPlanner: React.FC = () => {
       const mk = sav.date.slice(0, 7);
       const delta = sav.type === 'contribution' ? sav.amount : -sav.amount;
       savingsNetByMonth.set(mk, (savingsNetByMonth.get(mk) ?? 0) + delta);
+      const goalKey = `${mk}::${sav.goalId}`;
+      savingsNetByMonthGoal.set(goalKey, (savingsNetByMonthGoal.get(goalKey) ?? 0) + delta);
     }
 
     return {
@@ -273,6 +280,7 @@ export const YearPlanner: React.FC = () => {
       expenseByMonth,
       expenseByMonthCat,
       savingsNetByMonth,
+      savingsNetByMonthGoal,
     };
   }, [
     year,
@@ -371,16 +379,25 @@ export const YearPlanner: React.FC = () => {
     return fallback;
   };
 
-  // Monthly planned savings sum across the 3 unified buckets
+  const orderedSavingsGoals = useMemo(() => {
+    const order = new Map<string, number>(
+      UNIFIED_SAVINGS_BUCKETS.map((b, idx) => [b.id, idx])
+    );
+    return finance.savingsGoals
+      .slice()
+      .sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
+  }, [finance.savingsGoals]);
+
+  // Monthly planned savings sum across the 3 unified buckets (fallback for months with no deposits yet)
   const monthlyPlannedSavings = useMemo(() => {
-    return finance.savingsGoals.reduce((sum, goal) => {
+    return orderedSavingsGoals.reduce((sum, goal) => {
       const val =
         savingsDrafts[goal.id] !== undefined
           ? parseDraftNumber(savingsDrafts[goal.id]) ?? goal.plannedMonthlyContribution
           : goal.plannedMonthlyContribution;
       return sum + val;
     }, 0);
-  }, [finance.savingsGoals, savingsDrafts]);
+  }, [orderedSavingsGoals, savingsDrafts]);
 
   // Earned income run-rate across months with logged income in this year
   const earnedStats = useMemo(() => {
@@ -437,7 +454,10 @@ export const YearPlanner: React.FC = () => {
         0
       );
       const actualSpent = actuals.expenseByMonth.get(mk) ?? 0;
-      const plannedSavings = monthlyPlannedSavings;
+      // Use real-time total savings recorded in Savings for the month when present; otherwise use monthly plan
+      const actualMonthSavings = actuals.savingsNetByMonth.get(mk) ?? 0;
+      const plannedSavings =
+        actualMonthSavings !== 0 ? actualMonthSavings : monthlyPlannedSavings;
       const projectedNet = plannedIncome - plannedBudget - plannedSavings;
       cumulative += projectedNet;
 
@@ -986,13 +1006,13 @@ export const YearPlanner: React.FC = () => {
     );
     rows.push(
       makeRow(
-        'Planned Savings',
+        'Savings in Year Plan (Actual Month Total or Plan)',
         monthlyData.map((m) => m.plannedSavings)
       )
     );
     rows.push(
       makeRow(
-        'Actual Net Savings',
+        'Actual Total Savings (from Savings page)',
         monthKeys.map((mk) => actuals.savingsNetByMonth.get(mk) ?? 0)
       )
     );
@@ -1349,83 +1369,98 @@ export const YearPlanner: React.FC = () => {
         />
       </section>
 
-      {/* Annual Savings Target Bar (synced with 3 unified savings buckets) */}
-      {finance.savingsGoals.length > 0 && (
-        <section className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 p-5">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-            <div>
-              <h2 className="text-base font-semibold text-[#111111] dark:text-white">
-                Monthly Savings Plan ({preferences.currency})
-              </h2>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                Applied across all 12 months · Annual planned savings:{' '}
-                <span className="font-mono tabular-nums font-semibold text-[#96771B] dark:text-[#D4AF37]">
-                  {formatCurrency(annualTotals.plannedSavings, preferences.currency)}
-                </span>
-              </p>
+      {/* Annual Savings Summary & Bucket Breakdown (live from Savings page) */}
+      {orderedSavingsGoals.length > 0 && (() => {
+        const refMk = getReferenceMonthInYear();
+        const refIdx = Math.max(0, monthKeys.indexOf(refMk));
+        const refMonthTotalSavings = actuals.savingsNetByMonth.get(refMk) ?? 0;
+        return (
+          <section className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 p-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+              <div>
+                <h2 className="text-base font-semibold text-[#111111] dark:text-white">
+                  Savings Pool ({preferences.currency}) — Live Sync with Year Planner
+                </h2>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                  {MONTH_FULL[refIdx]} {year} total savings:{' '}
+                  <span className="font-mono tabular-nums font-semibold text-[#96771B] dark:text-[#D4AF37]">
+                    {formatCurrency(refMonthTotalSavings, preferences.currency)}
+                  </span>{' '}
+                  · {year} Year Planner total:{' '}
+                  <span className="font-mono tabular-nums font-semibold text-[#111111] dark:text-white">
+                    {formatCurrency(annualTotals.plannedSavings, preferences.currency)}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRoute('savings')}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#96771B] dark:text-[#D4AF37] hover:underline cursor-pointer self-start sm:self-auto"
+              >
+                <span>Open Savings</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setRoute('savings')}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#96771B] dark:text-[#D4AF37] hover:underline cursor-pointer self-start sm:self-auto"
-            >
-              <span>Open Savings</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </button>
-          </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            {finance.savingsGoals.map((goal) => {
-              const displayValue =
-                savingsDrafts[goal.id] !== undefined
-                  ? savingsDrafts[goal.id]
-                  : String(goal.plannedMonthlyContribution || '');
-              const effectiveMonthly = getEffectiveGoalMonthly(
-                goal.id,
-                goal.plannedMonthlyContribution
-              );
-              return (
-                <div
-                  key={goal.id}
-                  className="flex flex-col gap-1.5 pb-2 border-b border-[#EAE4D3] dark:border-[#242424] md:border-b-0 md:pb-0 md:border-r md:last:border-r-0 md:pr-4 md:last:pr-0"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#111111] dark:text-white truncate">
-                      {goal.name}
-                    </span>
-                    <span className="text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 shrink-0">
-                      {formatCurrency(effectiveMonthly * 12, preferences.currency)}/yr
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              {orderedSavingsGoals.map((goal) => {
+                const displayValue =
+                  savingsDrafts[goal.id] !== undefined
+                    ? savingsDrafts[goal.id]
+                    : String(goal.plannedMonthlyContribution || '');
+                const refBucketActual =
+                  actuals.savingsNetByMonthGoal.get(`${refMk}::${goal.id}`) ?? 0;
+                const effectiveMonthly = getEffectiveGoalMonthly(
+                  goal.id,
+                  goal.plannedMonthlyContribution
+                );
+                return (
+                  <div
+                    key={goal.id}
+                    className="flex flex-col gap-1.5 pb-2 border-b border-[#EAE4D3] dark:border-[#242424] md:border-b-0 md:pb-0 md:border-r md:last:border-r-0 md:pr-4 md:last:pr-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#111111] dark:text-white truncate">
+                        {goal.name}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37] shrink-0">
+                        {MONTH_SHORT[refIdx]}:{' '}
+                        {formatCurrency(refBucketActual, preferences.currency)}
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={displayValue}
+                      placeholder="0"
+                      aria-label={`Monthly planned savings fallback for ${goal.name}`}
+                      onChange={(e) =>
+                        setSavingsDrafts((prev) => ({
+                          ...prev,
+                          [goal.id]: e.target.value,
+                        }))
+                      }
+                      onBlur={() =>
+                        void commitSavingsGoal(goal.id, goal.plannedMonthlyContribution)
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          (e.target as HTMLInputElement).blur();
+                        }
+                      }}
+                      className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3 py-2 text-sm font-mono tabular-nums text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
+                    />
+                    <span className="text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
+                      Plan fallback: {formatCurrency(effectiveMonthly, preferences.currency)}/mo
                     </span>
                   </div>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={displayValue}
-                    placeholder="0"
-                    aria-label={`Monthly planned savings for ${goal.name}`}
-                    onChange={(e) =>
-                      setSavingsDrafts((prev) => ({
-                        ...prev,
-                        [goal.id]: e.target.value,
-                      }))
-                    }
-                    onBlur={() =>
-                      void commitSavingsGoal(goal.id, goal.plannedMonthlyContribution)
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        (e.target as HTMLInputElement).blur();
-                      }
-                    }}
-                    className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3 py-2 text-sm font-mono tabular-nums text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                  />
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* 12-Month Real-Time Planning Matrix */}
       <section className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 overflow-hidden">
@@ -2015,41 +2050,61 @@ export const YearPlanner: React.FC = () => {
               </tr>
 
               <tr>
-                <td className="sticky left-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-2 text-neutral-700 dark:text-neutral-300 border-r border-[#EAE4D3] dark:border-[#242424]">
-                  Planned Savings
+                <td className="sticky left-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-2 border-r border-[#EAE4D3] dark:border-[#242424]">
+                  <div className="font-semibold text-[#111111] dark:text-white leading-tight">
+                    Total Savings
+                  </div>
+                  <div className="text-[10px] uppercase tracking-wider text-[#96771B] dark:text-[#D4AF37]/80">
+                    Live from Savings · or plan
+                  </div>
                 </td>
                 {monthlyData.map((m, idx) => {
                   const actSav = actuals.savingsNetByMonth.get(m.monthKey) ?? 0;
+                  const fromLedger = actSav !== 0;
                   return (
                     <td
                       key={m.monthKey}
-                      className={`px-3.5 py-2 text-right font-mono tabular-nums text-neutral-700 dark:text-neutral-300 ${
+                      className={`px-3.5 py-2 text-right font-mono tabular-nums ${
                         idx === activeMonthIndex ? 'bg-[#D4AF37]/5' : ''
+                      } ${
+                        fromLedger
+                          ? 'font-semibold text-[#96771B] dark:text-[#D4AF37]'
+                          : 'text-neutral-700 dark:text-neutral-300'
                       }`}
                     >
                       <div>
-                        {formatCurrency(m.plannedSavings, preferences.currency).replace(
-                          `${preferences.currency} `,
-                          ''
-                        )}
+                        {m.plannedSavings !== 0
+                          ? formatCurrency(m.plannedSavings, preferences.currency).replace(
+                              `${preferences.currency} `,
+                              ''
+                            )
+                          : '—'}
                       </div>
-                      {actSav !== 0 && (
-                        <div className="text-[10px] text-neutral-500 dark:text-neutral-400">
-                          Act:{' '}
-                          {formatCurrency(actSav, preferences.currency, true).replace(
-                            `${preferences.currency} `,
-                            ''
-                          )}
+                      {fromLedger ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updatePreferences({ selectedMonth: m.monthKey });
+                            setRoute('savings');
+                          }}
+                          className="block w-full text-right text-[10px] font-normal text-[#96771B] dark:text-[#D4AF37]/85 hover:underline cursor-pointer"
+                          title="Open this month's savings splits"
+                        >
+                          Savings
+                        </button>
+                      ) : m.plannedSavings > 0 ? (
+                        <div className="text-[10px] font-normal text-neutral-400">
+                          Plan
                         </div>
-                      )}
+                      ) : null}
                     </td>
                   );
                 })}
-                <td className="sticky right-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-2 text-right font-mono tabular-nums font-semibold text-[#111111] dark:text-white border-l border-[#EAE4D3] dark:border-[#242424]">
+                <td className="sticky right-0 z-10 bg-white dark:bg-[#0D0B06] px-4 py-2 text-right font-mono tabular-nums font-bold text-[#96771B] dark:text-[#D4AF37] border-l border-[#EAE4D3] dark:border-[#242424]">
                   <div>{formatCurrency(annualTotals.plannedSavings, preferences.currency)}</div>
                   {annualTotals.actualSavings !== 0 && (
                     <div className="text-[10px] font-normal text-neutral-500 dark:text-neutral-400">
-                      Act: {formatCurrency(annualTotals.actualSavings, preferences.currency)}
+                      Logged: {formatCurrency(annualTotals.actualSavings, preferences.currency)}
                     </div>
                   )}
                 </td>

@@ -72,7 +72,7 @@ function loadSavedSplitRatios(): SplitRatios {
 }
 
 export const Savings: React.FC = () => {
-  const { finance, preferences, notify, confirmAction } = useApp();
+  const { finance, preferences, notify, confirmAction, setRoute } = useApp();
   const isDark = preferences.theme === 'dark';
 
   // Edit split settings modal
@@ -102,6 +102,7 @@ export const Savings: React.FC = () => {
   const [txDate, setTxDate] = useState(getTodayDateString());
   const [txMethod, setTxMethod] = useState<PaymentMethod>('MTN MoMo');
   const [txNotes, setTxNotes] = useState('');
+  const [savingTx, setSavingTx] = useState(false);
 
   // History filter
   const [historyFilter, setHistoryFilter] = useState<string>('ALL');
@@ -143,6 +144,22 @@ export const Savings: React.FC = () => {
   );
   const unifiedCompletionPct =
     totalTarget > 0 ? Math.min(100, (totalSavingsBalance / totalTarget) * 100) : 0;
+
+  // Real-time net total savings for the currently selected month (synced straight into Year Planner)
+  const monthlySavingsSummary = useMemo(() => {
+    const mk = preferences.selectedMonth;
+    const byGoal = new Map<string, number>();
+    let total = 0;
+    let txCount = 0;
+    for (const tx of finance.savingsTransactions) {
+      if (!tx.date.startsWith(`${mk}-`)) continue;
+      const delta = tx.type === 'contribution' ? tx.amount : -tx.amount;
+      byGoal.set(tx.goalId, (byGoal.get(tx.goalId) ?? 0) + delta);
+      total += delta;
+      txCount += 1;
+    }
+    return { mk, total, byGoal, txCount };
+  }, [finance.savingsTransactions, preferences.selectedMonth]);
 
   const splitSlices: SavingsSplitSlice[] = useMemo(
     () =>
@@ -189,7 +206,11 @@ export const Savings: React.FC = () => {
           historyFilter === 'ALL' ? true : tx.goalId === historyFilter
         )
         .slice()
-        .sort((a, b) => b.date.localeCompare(a.date)),
+        .sort(
+          (a, b) =>
+            b.date.localeCompare(a.date) ||
+            (b.createdAt || '').localeCompare(a.createdAt || '')
+        ),
     [finance.savingsTransactions, historyFilter]
   );
 
@@ -212,8 +233,8 @@ export const Savings: React.FC = () => {
     if (!editingGoal) return;
     const target = Number(goalTarget || 0);
     const planned = Number(goalPlanned || 0);
-    if (target < 0 || planned < 0) {
-      notify('error', 'Target and planned amounts cannot be negative.');
+    if (!Number.isFinite(target) || !Number.isFinite(planned) || target < 0 || planned < 0) {
+      notify('error', 'Target and planned amounts must be non-negative numbers.');
       return;
     }
     try {
@@ -248,12 +269,20 @@ export const Savings: React.FC = () => {
       setTxMethod(tx.paymentMethod);
       setTxNotes(tx.notes || '');
     } else {
+      const today = getTodayDateString();
+      const defaultDate = today.startsWith(`${preferences.selectedMonth}-`)
+        ? today
+        : `${preferences.selectedMonth}-01`;
+      const resolvedGoalId =
+        goalId && orderedGoals.some((g) => g.id === goalId)
+          ? goalId
+          : orderedGoals[0]?.id || UNIFIED_SAVINGS_BUCKETS[0].id;
       setEditingTx(null);
       setDepositMode(type === 'contribution' && !goalId ? 'auto_split' : 'single');
-      setTxGoalId(goalId || orderedGoals[0]?.id || UNIFIED_SAVINGS_BUCKETS[0].id);
+      setTxGoalId(resolvedGoalId);
       setTxType(type);
       setTxAmount('');
-      setTxDate(getTodayDateString());
+      setTxDate(defaultDate);
       setTxMethod('MTN MoMo');
       setTxNotes('');
     }
@@ -267,12 +296,14 @@ export const Savings: React.FC = () => {
 
   const handleSaveTx = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingTx) return;
     const numeric = Number(txAmount);
     if (!Number.isFinite(numeric) || numeric <= 0) {
       notify('error', 'Enter a valid positive amount.');
       return;
     }
 
+    setSavingTx(true);
     try {
       if (editingTx) {
         await updateSavingsTransaction(editingTx.id, {
@@ -283,7 +314,7 @@ export const Savings: React.FC = () => {
           paymentMethod: txMethod,
           notes: txNotes,
         });
-        notify('success', 'Savings transaction updated.');
+        notify('success', 'Savings transaction updated — Year Planner synced.');
       } else if (txType === 'contribution' && depositMode === 'auto_split') {
         if (Math.abs(splitRatioTotal - 100) > 0.01) {
           notify('error', 'Split percentages across the three buckets must equal 100%.');
@@ -301,26 +332,29 @@ export const Savings: React.FC = () => {
         });
         notify(
           'success',
-          'Unified deposit split across Personal, Emergency Fund, and Entertainment.'
+          `${formatCurrency(numeric, preferences.currency)} split across Personal, Emergency Fund, and Entertainment — Year Planner updated.`
         );
       } else {
-        if (!txGoalId) {
+        const resolvedId =
+          txGoalId || orderedGoals[0]?.id || UNIFIED_SAVINGS_BUCKETS[0].id;
+        if (!resolvedId) {
           notify('error', 'Select which split to update.');
           return;
         }
         await addSavingsTransaction({
-          goalId: txGoalId,
+          goalId: resolvedId,
           type: txType,
           amount: numeric,
           date: txDate,
           paymentMethod: txMethod,
           notes: txNotes,
         });
+        const splitName = goalMap.get(resolvedId) || 'Personal';
         notify(
           'success',
           txType === 'contribution'
-            ? 'Savings contribution confirmed.'
-            : 'Savings withdrawal recorded.'
+            ? `Saved ${formatCurrency(numeric, preferences.currency)} to ${splitName} — Year Planner updated.`
+            : `Withdrew ${formatCurrency(numeric, preferences.currency)} from ${splitName} — Year Planner updated.`
         );
       }
       setTxModalOpen(false);
@@ -329,6 +363,8 @@ export const Savings: React.FC = () => {
         'error',
         err instanceof Error ? err.message : 'Failed to save savings transaction.'
       );
+    } finally {
+      setSavingTx(false);
     }
   };
 
@@ -425,6 +461,22 @@ export const Savings: React.FC = () => {
                   {formatCurrency(totalPlannedMonthly, preferences.currency)}
                 </strong>
               </span>
+            </div>
+            <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+              <span className="text-neutral-300">
+                {formatMonthLabel(monthlySavingsSummary.mk)} total:{' '}
+                <strong className="font-mono tabular-nums text-[#F3D675]">
+                  {monthlySavingsSummary.total > 0 ? '+' : ''}
+                  {formatCurrency(monthlySavingsSummary.total, preferences.currency)}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setRoute('year-planner')}
+                className="text-[11px] font-semibold text-[#D4AF37] hover:underline cursor-pointer"
+              >
+                Synced live to Year Planner →
+              </button>
             </div>
           </div>
 
@@ -581,6 +633,14 @@ export const Savings: React.FC = () => {
                   </p>
                   <p className="text-xl font-bold font-mono tabular-nums text-[#111111] dark:text-white">
                     {formatCurrency(m.currentBalance, preferences.currency)}
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37]">
+                    {formatMonthLabel(monthlySavingsSummary.mk)}:{' '}
+                    {(monthlySavingsSummary.byGoal.get(g.id) ?? 0) > 0 ? '+' : ''}
+                    {formatCurrency(
+                      monthlySavingsSummary.byGoal.get(g.id) ?? 0,
+                      preferences.currency
+                    )}
                   </p>
                 </div>
 
@@ -895,7 +955,7 @@ export const Savings: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setTxType('contribution');
-                      setDepositMode('auto_split');
+                      if (!txGoalId) setDepositMode('auto_split');
                     }}
                     className={`py-2 rounded-lg text-xs transition-colors cursor-pointer ${
                       txType === 'contribution'
@@ -959,19 +1019,34 @@ export const Savings: React.FC = () => {
 
               {(!editingTx && txType === 'contribution' && depositMode === 'auto_split') ? (
                 <div className="rounded-xl border border-[#EAE4D3] dark:border-[#242424] bg-[#FFFDF7] dark:bg-black/60 p-3.5 space-y-3">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs gap-2">
                     <span className="font-medium text-[#111111] dark:text-white">
                       Three-Way Split Percentages
                     </span>
-                    <span
-                      className={`font-mono tabular-nums font-semibold ${
-                        Math.abs(splitRatioTotal - 100) < 0.01
-                          ? 'text-[#96771B] dark:text-[#D4AF37]'
-                          : 'text-red-500'
-                      }`}
-                    >
-                      Total: {splitRatioTotal}%
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSplitRatios(
+                            Object.fromEntries(
+                              UNIFIED_SAVINGS_BUCKETS.map((b) => [b.id, b.defaultSplitPct])
+                            )
+                          )
+                        }
+                        className="text-[11px] font-medium text-neutral-500 hover:text-[#96771B] dark:hover:text-[#D4AF37] cursor-pointer"
+                      >
+                        Reset 50/30/20
+                      </button>
+                      <span
+                        className={`font-mono tabular-nums font-semibold ${
+                          Math.abs(splitRatioTotal - 100) < 0.01
+                            ? 'text-[#96771B] dark:text-[#D4AF37]'
+                            : 'text-red-500'
+                        }`}
+                      >
+                        Total: {splitRatioTotal}%
+                      </span>
+                    </div>
                   </div>
                   <div className="grid grid-cols-3 gap-2.5">
                     {UNIFIED_SAVINGS_BUCKETS.map((bucket) => {
@@ -990,16 +1065,20 @@ export const Savings: React.FC = () => {
                             min="0"
                             max="100"
                             step="1"
-                            value={splitRatios[bucket.id] ?? 0}
-                            onChange={(e) =>
+                            value={
+                              splitRatios[bucket.id] === 0
+                                ? '0'
+                                : String(splitRatios[bucket.id] ?? '')
+                            }
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              const parsed = raw === '' ? 0 : Number(raw);
+                              if (!Number.isFinite(parsed)) return;
                               setSplitRatios((prev) => ({
                                 ...prev,
-                                [bucket.id]: Math.max(
-                                  0,
-                                  Math.min(100, Number(e.target.value))
-                                ),
-                              }))
-                            }
+                                [bucket.id]: Math.max(0, Math.min(100, parsed)),
+                              }));
+                            }}
                             className="w-full rounded-lg bg-white dark:bg-[#0B0B0B] border border-[#E5DEC9] dark:border-[#242424] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                           />
                           <p className="text-[10px] font-mono tabular-nums text-neutral-500 truncate">
@@ -1094,9 +1173,14 @@ export const Savings: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#C19F33] text-black text-sm font-semibold cursor-pointer"
+                  disabled={savingTx}
+                  className="px-5 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#C19F33] disabled:opacity-50 text-black text-sm font-semibold cursor-pointer"
                 >
-                  {editingTx ? 'Save Changes' : 'Confirm Transaction'}
+                  {savingTx
+                    ? 'Saving...'
+                    : editingTx
+                    ? 'Save Changes'
+                    : 'Confirm Transaction'}
                 </button>
               </div>
             </form>
