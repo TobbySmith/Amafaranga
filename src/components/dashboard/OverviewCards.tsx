@@ -23,6 +23,9 @@ interface OverviewCardsProps {
   };
   currency: CurrencyCode;
   showComparisons: boolean;
+  totalBudgeted?: number;
+  totalBudgetSpent?: number;
+  onOpenBudget?: () => void;
 }
 
 function DeltaLabel({
@@ -59,9 +62,20 @@ export const OverviewCards: React.FC<OverviewCardsProps> = ({
   comparisons,
   currency,
   showComparisons,
+  totalBudgeted = 0,
+  totalBudgetSpent = 0,
+  onOpenBudget,
 }) => {
   const totalOutflow = summary.totalExpenses + Math.max(0, summary.netSavings);
   const allocationBase = Math.max(summary.totalIncome, totalOutflow, 1);
+
+  const hasBudget = totalBudgeted > 0;
+  const remainingBudget = totalBudgeted - totalBudgetSpent;
+  const incomeBaseForBudget =
+    summary.totalIncome > 0 ? summary.totalIncome : summary.expectedSalary;
+  const usingFixedSalaryBase = summary.totalIncome <= 0 && summary.expectedSalary > 0;
+  const remainingAfterBudget =
+    incomeBaseForBudget - totalBudgeted - Math.max(0, summary.netSavings);
 
   const expPct = Math.min(100, (summary.totalExpenses / allocationBase) * 100);
   const savPct = Math.min(
@@ -177,6 +191,72 @@ export const OverviewCards: React.FC<OverviewCardsProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Real-Time Balance After Budget Strip */}
+        {hasBudget && (
+          <div className="relative mt-5 pt-4 border-t border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <p className="text-[11px] font-medium text-neutral-400">
+                Planned Budget
+              </p>
+              <p className="mt-0.5 text-base font-bold font-mono tabular-nums text-white">
+                {formatCurrency(totalBudgeted, currency)}
+              </p>
+              <p className="text-[10px] font-mono tabular-nums text-neutral-400">
+                Spent: {formatCurrency(totalBudgetSpent, currency)}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-[11px] font-medium text-neutral-400">
+                Budget Remaining
+              </p>
+              <p
+                className={`mt-0.5 text-base font-bold font-mono tabular-nums ${
+                  remainingBudget < 0 ? 'text-red-400' : 'text-[#F3D675]'
+                }`}
+              >
+                {formatCurrency(remainingBudget, currency)}
+              </p>
+              <p className="text-[10px] text-neutral-400">
+                {remainingBudget < 0
+                  ? 'Over planned budget'
+                  : 'Left to spend from budget'}
+              </p>
+            </div>
+
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-medium text-neutral-400">
+                  Balance After Budget &amp; Savings
+                </p>
+                <p
+                  className={`mt-0.5 text-base font-bold font-mono tabular-nums ${
+                    remainingAfterBudget < 0 ? 'text-red-400' : 'text-[#D4AF37]'
+                  }`}
+                >
+                  {formatCurrency(remainingAfterBudget, currency)}
+                </p>
+                <p className="text-[10px] text-neutral-400">
+                  {usingFixedSalaryBase
+                    ? 'Based on fixed monthly salary'
+                    : incomeBaseForBudget > 0
+                    ? 'Income minus budget & savings'
+                    : 'Set salary or log income'}
+                </p>
+              </div>
+              {onOpenBudget && (
+                <button
+                  type="button"
+                  onClick={onOpenBudget}
+                  className="text-[11px] font-semibold text-[#D4AF37] hover:underline whitespace-nowrap cursor-pointer shrink-0 pt-0.5"
+                >
+                  Edit Budget →
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </motion.div>
 
       {/* 4 Clean Secondary Metric Cards */}

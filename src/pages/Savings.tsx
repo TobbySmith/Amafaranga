@@ -87,7 +87,7 @@ export const Savings: React.FC = () => {
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<SavingsTransaction | null>(null);
   const [depositMode, setDepositMode] = useState<'auto_split' | 'single'>(
-    'auto_split'
+    'single'
   );
   const [splitRatios, setSplitRatios] = useState<SplitRatios>(() =>
     loadSavedSplitRatios()
@@ -278,7 +278,7 @@ export const Savings: React.FC = () => {
           ? goalId
           : orderedGoals[0]?.id || UNIFIED_SAVINGS_BUCKETS[0].id;
       setEditingTx(null);
-      setDepositMode(type === 'contribution' && !goalId ? 'auto_split' : 'single');
+      setDepositMode('single');
       setTxGoalId(resolvedGoalId);
       setTxType(type);
       setTxAmount('');
@@ -955,7 +955,6 @@ export const Savings: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setTxType('contribution');
-                      if (!txGoalId) setDepositMode('auto_split');
                     }}
                     className={`py-2 rounded-lg text-xs transition-colors cursor-pointer ${
                       txType === 'contribution'
@@ -992,6 +991,17 @@ export const Savings: React.FC = () => {
                     <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#F5EFE0] dark:bg-black border border-[#EAE4D3] dark:border-[#242424]">
                       <button
                         type="button"
+                        onClick={() => setDepositMode('single')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] cursor-pointer ${
+                          depositMode === 'single'
+                            ? 'bg-[#D4AF37] text-black font-semibold'
+                            : 'text-neutral-600 dark:text-neutral-400'
+                        }`}
+                      >
+                        Exact Amount
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setDepositMode('auto_split')}
                         className={`px-2.5 py-1 rounded-md text-[11px] cursor-pointer ${
                           depositMode === 'auto_split'
@@ -1000,17 +1010,6 @@ export const Savings: React.FC = () => {
                         }`}
                       >
                         Split All 3
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDepositMode('single')}
-                        className={`px-2.5 py-1 rounded-md text-[11px] cursor-pointer ${
-                          depositMode === 'single'
-                            ? 'bg-[#D4AF37] text-black font-semibold'
-                            : 'text-neutral-600 dark:text-neutral-400'
-                        }`}
-                      >
-                        Single Split
                       </button>
                     </div>
                   </div>
@@ -1122,6 +1121,12 @@ export const Savings: React.FC = () => {
                     onChange={(e) => setTxAmount(e.target.value)}
                     className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3.5 py-2.5 text-sm font-mono tabular-nums text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
                   />
+                  {(editingTx || depositMode === 'single') && Number(txAmount) > 0 && (
+                    <p className="mt-1 text-[11px] font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37]">
+                      Records exactly {formatCurrency(Number(txAmount), preferences.currency)} into{' '}
+                      {goalMap.get(txGoalId) || 'Personal'}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1">

@@ -218,6 +218,14 @@ export const Dashboard: React.FC = () => {
   const warningCats = budgetUtilization.filter(
     (b) => b.limit > 0 && b.status === 'warning'
   );
+  const totalBudgeted = useMemo(
+    () => budgetUtilization.reduce((sum, b) => sum + b.limit, 0),
+    [budgetUtilization]
+  );
+  const totalBudgetSpent = useMemo(
+    () => budgetUtilization.reduce((sum, b) => sum + b.spent, 0),
+    [budgetUtilization]
+  );
 
   const creditorSummary = useMemo(() => {
     const metrics = calculateCreditorMetrics(
@@ -402,6 +410,9 @@ export const Dashboard: React.FC = () => {
         comparisons={comparisons}
         currency={preferences.currency}
         showComparisons={preferences.datePreset === 'this_month'}
+        totalBudgeted={totalBudgeted}
+        totalBudgetSpent={totalBudgetSpent}
+        onOpenBudget={() => setRoute('budget')}
       />
 
       {/* Annual Plan Snapshot */}
