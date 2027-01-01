@@ -29,7 +29,6 @@ import {
 import { calculateCreditorMetrics } from '../services/calculations';
 import {
   addIncome,
-  updateSavingsGoal,
   upsertSalaryConfig,
 } from '../services/transactionService';
 import type { IncomeCategory, PaymentMethod } from '../types/finance';
@@ -164,7 +163,6 @@ export const YearPlanner: React.FC = () => {
   // Local live drafts keyed by cell ID so typing updates KPIs & chart immediately
   const [payDayDrafts, setPayDayDrafts] = useState<Record<string, string>>({});
   const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({});
-  const [savingsDrafts, setSavingsDrafts] = useState<Record<string, string>>({});
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [savingLabel, setSavingLabel] = useState<string>('');
   const savingTimerRef = useRef<number | null>(null);
@@ -371,14 +369,6 @@ export const YearPlanner: React.FC = () => {
     return overrideMap.has(key) ? overrideMap.get(key)! : fallback;
   };
 
-  const getEffectiveGoalMonthly = (goalId: string, fallback: number): number => {
-    if (savingsDrafts[goalId] !== undefined) {
-      const parsed = parseDraftNumber(savingsDrafts[goalId]);
-      if (parsed !== null) return parsed;
-    }
-    return fallback;
-  };
-
   const orderedSavingsGoals = useMemo(() => {
     const order = new Map<string, number>(
       UNIFIED_SAVINGS_BUCKETS.map((b, idx) => [b.id, idx])
@@ -387,17 +377,6 @@ export const YearPlanner: React.FC = () => {
       .slice()
       .sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
   }, [finance.savingsGoals]);
-
-  // Monthly planned savings sum across the 3 unified buckets (fallback for months with no deposits yet)
-  const monthlyPlannedSavings = useMemo(() => {
-    return orderedSavingsGoals.reduce((sum, goal) => {
-      const val =
-        savingsDrafts[goal.id] !== undefined
-          ? parseDraftNumber(savingsDrafts[goal.id]) ?? goal.plannedMonthlyContribution
-          : goal.plannedMonthlyContribution;
-      return sum + val;
-    }, 0);
-  }, [orderedSavingsGoals, savingsDrafts]);
 
   // Earned income run-rate across months with logged income in this year
   const earnedStats = useMemo(() => {
@@ -454,10 +433,8 @@ export const YearPlanner: React.FC = () => {
         0
       );
       const actualSpent = actuals.expenseByMonth.get(mk) ?? 0;
-      // Use real-time total savings recorded in Savings for the month when present; otherwise use monthly plan
-      const actualMonthSavings = actuals.savingsNetByMonth.get(mk) ?? 0;
-      const plannedSavings =
-        actualMonthSavings !== 0 ? actualMonthSavings : monthlyPlannedSavings;
+      // Strictly use this month's own total savings (Personal + Emergency + Entertainment) — never carried or copied from another month
+      const plannedSavings = actuals.savingsNetByMonth.get(mk) ?? 0;
       const projectedNet = plannedIncome - plannedBudget - plannedSavings;
       cumulative += projectedNet;
 
@@ -477,7 +454,6 @@ export const YearPlanner: React.FC = () => {
     monthKeys,
     sortedCategories,
     actuals,
-    monthlyPlannedSavings,
     overrideMap,
     fixedSalaryDraft,
     fixedBaseSalary,
@@ -764,33 +740,6 @@ export const YearPlanner: React.FC = () => {
       flashSaved('Saved budget limit');
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Failed to save budget limit.');
-    }
-  };
-
-  const commitSavingsGoal = async (goalId: string, fallback: number) => {
-    const draft = savingsDrafts[goalId];
-    if (draft === undefined) return;
-    const parsed = parseDraftNumber(draft);
-    if (parsed === null) {
-      notify('error', 'Planned monthly savings cannot be negative.');
-      setSavingsDrafts((prev) => {
-        const next = { ...prev };
-        delete next[goalId];
-        return next;
-      });
-      return;
-    }
-    setSavingsDrafts((prev) => {
-      const next = { ...prev };
-      delete next[goalId];
-      return next;
-    });
-    if (parsed === fallback) return;
-    try {
-      await updateSavingsGoal(goalId, { plannedMonthlyContribution: parsed });
-      flashSaved('Saved savings plan');
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Failed to update savings plan.');
     }
   };
 
@@ -1369,7 +1318,7 @@ export const YearPlanner: React.FC = () => {
         />
       </section>
 
-      {/* Annual Savings Summary & Bucket Breakdown (live from Savings page) */}
+      {/* Annual Savings Summary & Bucket Breakdown (strictly per month, live from Savings page) */}
       {orderedSavingsGoals.length > 0 && (() => {
         const refMk = getReferenceMonthInYear();
         const refIdx = Math.max(0, monthKeys.indexOf(refMk));
@@ -1382,11 +1331,12 @@ export const YearPlanner: React.FC = () => {
                   Total Savings ({preferences.currency}) — Personal + Emergency + Entertainment
                 </h2>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                  {MONTH_FULL[refIdx]} {year} sum of all 3:{' '}
+                  Each month only counts its own saved amounts · {MONTH_FULL[refIdx]} {year}:{' '}
                   <span className="font-mono tabular-nums font-semibold text-[#96771B] dark:text-[#D4AF37]">
+                    {refMonthTotalSavings > 0 ? '+' : ''}
                     {formatCurrency(refMonthTotalSavings, preferences.currency)}
                   </span>{' '}
-                  · {year} Year Planner total:{' '}
+                  · {year} total:{' '}
                   <span className="font-mono tabular-nums font-semibold text-[#111111] dark:text-white">
                     {formatCurrency(annualTotals.plannedSavings, preferences.currency)}
                   </span>
@@ -1404,55 +1354,34 @@ export const YearPlanner: React.FC = () => {
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
               {orderedSavingsGoals.map((goal) => {
-                const displayValue =
-                  savingsDrafts[goal.id] !== undefined
-                    ? savingsDrafts[goal.id]
-                    : String(goal.plannedMonthlyContribution || '');
                 const refBucketActual =
                   actuals.savingsNetByMonthGoal.get(`${refMk}::${goal.id}`) ?? 0;
-                const effectiveMonthly = getEffectiveGoalMonthly(
-                  goal.id,
-                  goal.plannedMonthlyContribution
+                const yearBucketTotal = monthKeys.reduce(
+                  (sum, mk) =>
+                    sum + (actuals.savingsNetByMonthGoal.get(`${mk}::${goal.id}`) ?? 0),
+                  0
                 );
                 return (
                   <div
                     key={goal.id}
-                    className="flex flex-col gap-1.5 pb-2 border-b border-[#EAE4D3] dark:border-[#242424] md:border-b-0 md:pb-0 md:border-r md:last:border-r-0 md:pr-4 md:last:pr-0"
+                    className="flex flex-col gap-1 pb-2 border-b border-[#EAE4D3] dark:border-[#242424] md:border-b-0 md:pb-0 md:border-r md:last:border-r-0 md:pr-4 md:last:pr-0"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-[#111111] dark:text-white truncate">
-                        {goal.name}
-                      </span>
-                      <span className="text-[11px] font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37] shrink-0">
-                        {MONTH_SHORT[refIdx]}:{' '}
-                        {formatCurrency(refBucketActual, preferences.currency)}
-                      </span>
-                    </div>
-                    <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={displayValue}
-                      placeholder="0"
-                      aria-label={`Monthly planned savings fallback for ${goal.name}`}
-                      onChange={(e) =>
-                        setSavingsDrafts((prev) => ({
-                          ...prev,
-                          [goal.id]: e.target.value,
-                        }))
-                      }
-                      onBlur={() =>
-                        void commitSavingsGoal(goal.id, goal.plannedMonthlyContribution)
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          (e.target as HTMLInputElement).blur();
-                        }
-                      }}
-                      className="w-full rounded-xl bg-[#FFFDF7] dark:bg-black border border-[#E5DEC9] dark:border-[#242424] px-3 py-2 text-sm font-mono tabular-nums text-[#111111] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D4AF37]"
-                    />
-                    <span className="text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
-                      Plan fallback: {formatCurrency(effectiveMonthly, preferences.currency)}/mo
+                    <span className="text-xs font-semibold text-[#111111] dark:text-white truncate">
+                      {goal.name}
+                    </span>
+                    <p
+                      className={`text-lg font-bold font-mono tabular-nums ${
+                        refBucketActual < 0
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-[#96771B] dark:text-[#D4AF37]'
+                      }`}
+                    >
+                      {refBucketActual > 0 ? '+' : ''}
+                      {formatCurrency(refBucketActual, preferences.currency)}
+                    </p>
+                    <span className="text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
+                      {MONTH_SHORT[refIdx]} {year} · Full {year}:{' '}
+                      {formatCurrency(yearBucketTotal, preferences.currency)}
                     </span>
                   </div>
                 );
@@ -2055,7 +1984,7 @@ export const YearPlanner: React.FC = () => {
                     Total Savings
                   </div>
                   <div className="text-[10px] uppercase tracking-wider text-[#96771B] dark:text-[#D4AF37]/80">
-                    Live from Savings · or plan
+                    This month only · live
                   </div>
                 </td>
                 {monthlyData.map((m, idx) => {

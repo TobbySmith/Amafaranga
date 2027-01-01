@@ -1,7 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
-  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   Download,
@@ -71,10 +70,9 @@ export const Savings: React.FC = () => {
   const [txNotes, setTxNotes] = useState('');
   const [savingTx, setSavingTx] = useState(false);
 
-  // History filter
+  // History filter — default strictly to the selected month so months never mix
   const [historyFilter, setHistoryFilter] = useState<string>('ALL');
-  const [historyScope, setHistoryScope] = useState<'all' | 'month'>('all');
-  const historySectionRef = useRef<HTMLElement | null>(null);
+  const [historyScope, setHistoryScope] = useState<'all' | 'month'>('month');
 
   const orderedGoals = useMemo(() => {
     const order = new Map<string, number>(
@@ -91,7 +89,7 @@ export const Savings: React.FC = () => {
     [orderedGoals, finance.savingsTransactions]
   );
 
-  const totalSavingsBalance = metrics.reduce(
+  const allTimeSavingsBalance = metrics.reduce(
     (sum, m) => sum + m.currentBalance,
     0
   );
@@ -100,56 +98,64 @@ export const Savings: React.FC = () => {
     (sum, m) => sum + m.goal.plannedMonthlyContribution,
     0
   );
-  const unifiedCompletionPct =
-    totalTarget > 0 ? Math.min(100, (totalSavingsBalance / totalTarget) * 100) : 0;
 
-  // Real-time net total savings for the currently selected month & prior months (synced straight into Dashboard & Year Planner)
+  // Real-time net total savings STRICTLY for the currently selected month (synced straight into Dashboard & Year Planner)
   const monthlySavingsSummary = useMemo(() => {
     const mk = preferences.selectedMonth;
-    const monthStart = `${mk}-01`;
     const byGoal = new Map<string, number>();
-    const priorByGoal = new Map<string, number>();
+    const depositsByGoal = new Map<string, number>();
+    const withdrawalsByGoal = new Map<string, number>();
     let total = 0;
-    let priorTotal = 0;
+    let totalDeposits = 0;
+    let totalWithdrawals = 0;
     let txCount = 0;
     for (const tx of finance.savingsTransactions) {
-      const delta = tx.type === 'contribution' ? tx.amount : -tx.amount;
-      if (tx.date.startsWith(`${mk}-`)) {
-        byGoal.set(tx.goalId, (byGoal.get(tx.goalId) ?? 0) + delta);
-        total += delta;
-        txCount += 1;
-      } else if (tx.date < monthStart) {
-        priorByGoal.set(tx.goalId, (priorByGoal.get(tx.goalId) ?? 0) + delta);
-        priorTotal += delta;
+      if (!tx.date.startsWith(`${mk}-`)) continue;
+      if (tx.type === 'contribution') {
+        depositsByGoal.set(tx.goalId, (depositsByGoal.get(tx.goalId) ?? 0) + tx.amount);
+        byGoal.set(tx.goalId, (byGoal.get(tx.goalId) ?? 0) + tx.amount);
+        total += tx.amount;
+        totalDeposits += tx.amount;
+      } else {
+        withdrawalsByGoal.set(tx.goalId, (withdrawalsByGoal.get(tx.goalId) ?? 0) + tx.amount);
+        byGoal.set(tx.goalId, (byGoal.get(tx.goalId) ?? 0) - tx.amount);
+        total -= tx.amount;
+        totalWithdrawals += tx.amount;
       }
+      txCount += 1;
     }
-    return { mk, total, priorTotal, byGoal, priorByGoal, txCount };
+    return {
+      mk,
+      total,
+      totalDeposits,
+      totalWithdrawals,
+      byGoal,
+      depositsByGoal,
+      withdrawalsByGoal,
+      txCount,
+    };
   }, [finance.savingsTransactions, preferences.selectedMonth]);
 
-  const positiveTotalBalance = metrics.reduce(
-    (sum, m) => sum + Math.max(0, m.currentBalance),
+  const monthCompletionPct =
+    totalTarget > 0
+      ? Math.max(0, Math.min(100, (monthlySavingsSummary.total / totalTarget) * 100))
+      : 0;
+
+  const positiveMonthBalance = orderedGoals.reduce(
+    (sum, g) => sum + Math.max(0, monthlySavingsSummary.byGoal.get(g.id) ?? 0),
     0
   );
 
-  const negativePriorGoals = useMemo(
-    () =>
-      metrics.filter(
-        (m) =>
-          (monthlySavingsSummary.priorByGoal.get(m.goal.id) ?? 0) < 0 ||
-          m.currentBalance < 0
-      ),
-    [metrics, monthlySavingsSummary.priorByGoal]
-  );
-
+  // Breakdown chart strictly reflects the selected month
   const splitSlices: SavingsSplitSlice[] = useMemo(
     () =>
-      metrics.map((m) => ({
-        id: m.goal.id,
-        name: m.goal.name,
-        value: m.currentBalance,
-        target: m.goal.targetAmount,
+      orderedGoals.map((g) => ({
+        id: g.id,
+        name: g.name,
+        value: monthlySavingsSummary.byGoal.get(g.id) ?? 0,
+        target: g.targetAmount,
       })),
-    [metrics]
+    [orderedGoals, monthlySavingsSummary.byGoal]
   );
 
   const growthRange = useMemo(
@@ -404,36 +410,46 @@ export const Savings: React.FC = () => {
         <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-6 items-end">
           <div className="lg:col-span-5 space-y-2">
             <p className="text-xs font-semibold text-[#D4AF37]">
-              Total Savings (Sum of All 3)
+              {formatMonthLabel(monthlySavingsSummary.mk)} Total Savings (Sum of All 3)
             </p>
-            <p className="text-3xl sm:text-4xl font-bold font-mono tabular-nums tracking-tight text-white">
-              {formatCurrency(totalSavingsBalance, preferences.currency)}
+            <p
+              className={`text-3xl sm:text-4xl font-bold font-mono tabular-nums tracking-tight ${
+                monthlySavingsSummary.total < 0 ? 'text-red-400' : 'text-white'
+              }`}
+            >
+              {monthlySavingsSummary.total > 0 ? '+' : ''}
+              {formatCurrency(monthlySavingsSummary.total, preferences.currency)}
             </p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-300">
               <span>
-                Target:{' '}
-                <strong className="font-mono tabular-nums text-white">
-                  {totalTarget > 0
-                    ? formatCurrency(totalTarget, preferences.currency)
-                    : 'Not set'}
+                Deposited:{' '}
+                <strong className="font-mono tabular-nums text-[#F3D675]">
+                  +{formatCurrency(monthlySavingsSummary.totalDeposits, preferences.currency)}
                 </strong>
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                Monthly Plan:{' '}
-                <strong className="font-mono tabular-nums text-[#D4AF37]">
-                  {formatCurrency(totalPlannedMonthly, preferences.currency)}
+                Withdrawn:{' '}
+                <strong className="font-mono tabular-nums text-white">
+                  -{formatCurrency(monthlySavingsSummary.totalWithdrawals, preferences.currency)}
                 </strong>
               </span>
             </div>
             <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-              <span className="text-neutral-300">
-                {formatMonthLabel(monthlySavingsSummary.mk)} total:{' '}
-                <strong className="font-mono tabular-nums text-[#F3D675]">
-                  {monthlySavingsSummary.total > 0 ? '+' : ''}
-                  {formatCurrency(monthlySavingsSummary.total, preferences.currency)}
+              <span className="text-neutral-400 font-mono tabular-nums">
+                All-time cumulative:{' '}
+                <strong className="text-neutral-200">
+                  {formatCurrency(allTimeSavingsBalance, preferences.currency)}
                 </strong>
               </span>
+              {totalPlannedMonthly > 0 && (
+                <>
+                  <span className="text-neutral-600" aria-hidden="true">·</span>
+                  <span className="text-neutral-400 font-mono tabular-nums">
+                    Target/mo: {formatCurrency(totalPlannedMonthly, preferences.currency)}
+                  </span>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => setRoute('year-planner')}
@@ -446,23 +462,24 @@ export const Savings: React.FC = () => {
 
           <div className="lg:col-span-7 space-y-3">
             <div className="flex items-center justify-between text-xs text-neutral-300">
-              <span>Personal + Emergency Fund + Entertainment</span>
+              <span>{formatMonthLabel(monthlySavingsSummary.mk)} · Personal + Emergency Fund + Entertainment</span>
               <span className="font-mono tabular-nums text-[#D4AF37] font-semibold">
                 {totalTarget > 0
-                  ? `${unifiedCompletionPct.toFixed(1)}% of target`
-                  : formatCurrency(totalSavingsBalance, preferences.currency)}
+                  ? `${monthCompletionPct.toFixed(1)}% of target`
+                  : formatCurrency(monthlySavingsSummary.total, preferences.currency)}
               </span>
             </div>
             <div className="h-3 w-full rounded-full bg-white/15 overflow-hidden flex">
-              {metrics.map((m, idx) => {
+              {orderedGoals.map((g, idx) => {
+                const monthVal = monthlySavingsSummary.byGoal.get(g.id) ?? 0;
                 const share =
-                  positiveTotalBalance > 0
-                    ? (Math.max(0, m.currentBalance) / positiveTotalBalance) * 100
+                  positiveMonthBalance > 0
+                    ? (Math.max(0, monthVal) / positiveMonthBalance) * 100
                     : 0;
                 const colors = ['#D4AF37', '#FFFFFF', '#96771B'];
                 return (
                   <motion.div
-                    key={m.goal.id}
+                    key={g.id}
                     initial={{ scaleX: 0 }}
                     animate={{ scaleX: 1 }}
                     transition={{
@@ -475,17 +492,18 @@ export const Savings: React.FC = () => {
                       backgroundColor: colors[idx % colors.length],
                     }}
                     className="h-full origin-left"
-                    title={`${m.goal.name}: ${formatCurrency(m.currentBalance, preferences.currency)}`}
+                    title={`${g.name} (${formatMonthLabel(monthlySavingsSummary.mk)}): ${formatCurrency(monthVal, preferences.currency)}`}
                   />
                 );
               })}
             </div>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-neutral-300">
-              {metrics.map((m, idx) => {
+              {orderedGoals.map((g, idx) => {
+                const monthVal = monthlySavingsSummary.byGoal.get(g.id) ?? 0;
                 const colors = ['#D4AF37', '#FFFFFF', '#96771B'];
                 return (
                   <span
-                    key={m.goal.id}
+                    key={g.id}
                     className="inline-flex items-center gap-1.5 font-mono tabular-nums"
                   >
                     <span
@@ -493,10 +511,15 @@ export const Savings: React.FC = () => {
                       style={{ backgroundColor: colors[idx % colors.length] }}
                     />
                     <span className="font-sans text-neutral-200">
-                      {m.goal.name}:
+                      {g.name}:
                     </span>
-                    <span className="text-white font-semibold">
-                      {formatCurrency(m.currentBalance, preferences.currency)}
+                    <span
+                      className={`font-semibold ${
+                        monthVal < 0 ? 'text-red-400' : 'text-white'
+                      }`}
+                    >
+                      {monthVal > 0 ? '+' : ''}
+                      {formatCurrency(monthVal, preferences.currency)}
                     </span>
                   </span>
                 );
@@ -510,7 +533,7 @@ export const Savings: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <section className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 p-6">
           <h2 className="text-sm font-semibold text-[#111111] dark:text-white mb-4">
-            Total Savings Breakdown
+            {formatMonthLabel(monthlySavingsSummary.mk)} Savings Breakdown
           </h2>
           <SavingsSplitChart
             slices={splitSlices}
@@ -531,64 +554,22 @@ export const Savings: React.FC = () => {
         </section>
       </div>
 
-      {/* Alert if prior transactions offset a bucket's balance */}
-      {negativePriorGoals.length > 0 && (
-        <div className="rounded-2xl bg-[#FFF8E1] dark:bg-[#141105] border border-[#D4AF37]/45 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start sm:items-center gap-3">
-            <AlertTriangle className="w-4 h-4 text-[#96771B] dark:text-[#D4AF37] shrink-0 mt-0.5 sm:mt-0" />
-            <div className="text-xs text-[#111111] dark:text-neutral-200 space-y-0.5">
-              {negativePriorGoals.map((m) => {
-                const priorVal =
-                  monthlySavingsSummary.priorByGoal.get(m.goal.id) ?? 0;
-                const monthVal =
-                  monthlySavingsSummary.byGoal.get(m.goal.id) ?? 0;
-                return (
-                  <p key={m.goal.id}>
-                    <strong className="font-semibold">{m.goal.name}:</strong>{' '}
-                    older records before {formatMonthLabel(monthlySavingsSummary.mk)}{' '}
-                    left a balance of{' '}
-                    <span className="font-mono tabular-nums font-semibold text-red-600 dark:text-red-400">
-                      {formatCurrency(priorVal, preferences.currency)}
-                    </span>
-                    , so with {formatMonthLabel(monthlySavingsSummary.mk)} (
-                    <span className="font-mono tabular-nums font-semibold">
-                      {monthVal > 0 ? '+' : ''}
-                      {formatCurrency(monthVal, preferences.currency)}
-                    </span>
-                    ), the all-time balance is{' '}
-                    <span className="font-mono tabular-nums font-semibold">
-                      {formatCurrency(m.currentBalance, preferences.currency)}
-                    </span>
-                    . Review or remove older withdrawals in Savings History below.
-                  </p>
-                );
-              })}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setHistoryScope('all');
-              setHistoryFilter(negativePriorGoals[0].goal.id);
-              historySectionRef.current?.scrollIntoView({
-                behavior: 'smooth',
-                block: 'start',
-              });
-            }}
-            className="text-xs font-semibold text-[#96771B] dark:text-[#D4AF37] hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
-          >
-            Review {negativePriorGoals[0].goal.name} history →
-          </button>
-        </div>
-      )}
-
-      {/* The 3 Accounts Inside Total Savings */}
+      {/* The 3 Accounts — Strictly Selected Month */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {metrics.map((m, idx) => {
           const g = m.goal;
           const accentColor = splitPalette[idx % splitPalette.length];
           const monthNet = monthlySavingsSummary.byGoal.get(g.id) ?? 0;
-          const priorNet = monthlySavingsSummary.priorByGoal.get(g.id) ?? 0;
+          const monthDeposits = monthlySavingsSummary.depositsByGoal.get(g.id) ?? 0;
+          const monthWithdrawals = monthlySavingsSummary.withdrawalsByGoal.get(g.id) ?? 0;
+          const monthlyTarget =
+            g.plannedMonthlyContribution > 0
+              ? g.plannedMonthlyContribution
+              : g.targetAmount;
+          const monthProgressPct =
+            monthlyTarget > 0
+              ? Math.max(0, Math.min(100, (monthNet / monthlyTarget) * 100))
+              : 0;
 
           return (
             <motion.div
@@ -616,12 +597,7 @@ export const Savings: React.FC = () => {
                       </h3>
                     </div>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                      {g.plannedMonthlyContribution > 0
-                        ? `Plan: ${formatCurrency(
-                            g.plannedMonthlyContribution,
-                            preferences.currency
-                          )}/mo`
-                        : 'Saved directly at exact amount'}
+                      {formatMonthLabel(monthlySavingsSummary.mk)} only · exact amount
                     </p>
                   </div>
                   <button
@@ -637,56 +613,44 @@ export const Savings: React.FC = () => {
 
                 <div className="space-y-1">
                   <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    All-Time Balance
+                    {formatMonthLabel(monthlySavingsSummary.mk)} Savings
                   </p>
                   <p
-                    className={`text-xl font-bold font-mono tabular-nums ${
-                      m.currentBalance < 0
+                    className={`text-2xl font-bold font-mono tabular-nums ${
+                      monthNet < 0
                         ? 'text-red-600 dark:text-red-400'
                         : 'text-[#111111] dark:text-white'
                     }`}
                   >
-                    {formatCurrency(m.currentBalance, preferences.currency)}
-                  </p>
-                  <p className="text-[11px] font-mono tabular-nums text-[#96771B] dark:text-[#D4AF37]">
-                    {formatMonthLabel(monthlySavingsSummary.mk)}:{' '}
                     {monthNet > 0 ? '+' : ''}
                     {formatCurrency(monthNet, preferences.currency)}
                   </p>
-                  {priorNet !== 0 && (
-                    <p
-                      className={`text-[11px] font-mono tabular-nums ${
-                        priorNet < 0
-                          ? 'text-red-600 dark:text-red-400'
-                          : 'text-neutral-500 dark:text-neutral-400'
-                      }`}
-                    >
-                      Before {formatMonthLabel(monthlySavingsSummary.mk)}:{' '}
-                      {priorNet > 0 ? '+' : ''}
-                      {formatCurrency(priorNet, preferences.currency)}
-                    </p>
-                  )}
+                  <p className="text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
+                    In: <span className="text-[#96771B] dark:text-[#D4AF37]">+{formatCurrency(monthDeposits, preferences.currency)}</span>
+                    {' · '}
+                    Out: -{formatCurrency(monthWithdrawals, preferences.currency)}
+                  </p>
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-neutral-400">
                     <span>
-                      Target:{' '}
+                      {g.plannedMonthlyContribution > 0 ? 'Monthly Goal: ' : 'Target: '}
                       <span className="font-mono tabular-nums text-[#111111] dark:text-white">
-                        {g.targetAmount > 0
-                          ? formatCurrency(g.targetAmount, preferences.currency)
+                        {monthlyTarget > 0
+                          ? formatCurrency(monthlyTarget, preferences.currency)
                           : 'No target'}
                       </span>
                     </span>
                     <span className="font-mono tabular-nums font-semibold text-[#96771B] dark:text-[#D4AF37]">
-                      {g.targetAmount > 0 ? `${m.completionPct.toFixed(1)}%` : '—'}
+                      {monthlyTarget > 0 ? `${monthProgressPct.toFixed(0)}%` : '—'}
                     </span>
                   </div>
                   <div className="h-2 w-full rounded-full bg-[#F5EFE0] dark:bg-[#1A1A1A] overflow-hidden">
                     <motion.div
                       initial={{ scaleX: 0 }}
                       animate={{
-                        scaleX: g.targetAmount > 0 ? m.completionPct / 100 : 0,
+                        scaleX: monthlyTarget > 0 ? monthProgressPct / 100 : 0,
                       }}
                       transition={{
                         duration: 0.8,
@@ -696,15 +660,6 @@ export const Savings: React.FC = () => {
                       className="h-full w-full origin-left rounded-full bg-[#D4AF37]"
                     />
                   </div>
-                  {m.estimatedMonthsToTarget !== null && (
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                      {m.estimatedMonthsToTarget === 0
-                        ? 'Target reached'
-                        : `Est. ${m.estimatedMonthsToTarget} month${
-                            m.estimatedMonthsToTarget === 1 ? '' : 's'
-                          } to reach target`}
-                    </p>
-                  )}
                 </div>
               </div>
 
@@ -732,27 +687,18 @@ export const Savings: React.FC = () => {
       </div>
 
       {/* Savings History */}
-      <section
-        ref={historySectionRef}
-        className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 p-5 space-y-4 scroll-mt-24"
-      >
+      <section className="rounded-2xl bg-white dark:bg-[#0D0B06] border border-[#EAE4D3] dark:border-[#D4AF37]/25 p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-[#111111] dark:text-white">
             Savings History
+            {historyScope === 'month' && (
+              <span className="ml-2 text-xs font-normal text-neutral-500 dark:text-neutral-400">
+                ({formatMonthLabel(preferences.selectedMonth)} only)
+              </span>
+            )}
           </h2>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F5EFE0] dark:bg-black border border-[#EAE4D3] dark:border-[#242424]">
-              <button
-                type="button"
-                onClick={() => setHistoryScope('all')}
-                className={`px-3 py-1 rounded-lg text-xs transition-colors cursor-pointer whitespace-nowrap ${
-                  historyScope === 'all'
-                    ? 'bg-black dark:bg-white text-white dark:text-black font-semibold'
-                    : 'text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white font-medium'
-                }`}
-              >
-                All History
-              </button>
               <button
                 type="button"
                 onClick={() => setHistoryScope('month')}
@@ -763,6 +709,17 @@ export const Savings: React.FC = () => {
                 }`}
               >
                 {formatMonthLabel(preferences.selectedMonth)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistoryScope('all')}
+                className={`px-3 py-1 rounded-lg text-xs transition-colors cursor-pointer whitespace-nowrap ${
+                  historyScope === 'all'
+                    ? 'bg-black dark:bg-white text-white dark:text-black font-semibold'
+                    : 'text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white font-medium'
+                }`}
+              >
+                All History
               </button>
             </div>
             <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#F5EFE0] dark:bg-black border border-[#EAE4D3] dark:border-[#242424]">

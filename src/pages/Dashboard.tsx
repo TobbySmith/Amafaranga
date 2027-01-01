@@ -34,7 +34,6 @@ import {
   calculateCreditorsSummary,
   calculateMonthComparisons,
   calculatePeriodSummary,
-  calculateSavingsGoalMetrics,
   filterByDateRange,
 } from '../services/calculations';
 import type { DateFilterPreset } from '../types/finance';
@@ -180,21 +179,24 @@ export const Dashboard: React.FC = () => {
   ]);
 
   const savingsSplitSlices: SavingsSplitSlice[] = useMemo(() => {
-    const order = new Map<string, number>(
-      UNIFIED_SAVINGS_BUCKETS.map((b, i) => [b.id, i])
+    const filtered = filterByDateRange(
+      finance.savingsTransactions,
+      range.start,
+      range.end
     );
-    const ordered = finance.savingsGoals
-      .slice()
-      .sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
-    return calculateSavingsGoalMetrics(ordered, finance.savingsTransactions).map(
-      (m) => ({
-        id: m.goal.id,
-        name: m.goal.name,
-        value: m.currentBalance,
-        target: m.goal.targetAmount,
-      })
-    );
-  }, [finance.savingsGoals, finance.savingsTransactions]);
+    const byGoal = new Map<string, number>();
+    for (const tx of filtered) {
+      const delta = tx.type === 'contribution' ? tx.amount : -tx.amount;
+      byGoal.set(tx.goalId, (byGoal.get(tx.goalId) ?? 0) + delta);
+    }
+    const goalMap = new Map(finance.savingsGoals.map((g) => [g.id, g]));
+    return UNIFIED_SAVINGS_BUCKETS.map((b) => ({
+      id: b.id,
+      name: b.name,
+      value: byGoal.get(b.id) ?? 0,
+      target: goalMap.get(b.id)?.targetAmount ?? 0,
+    }));
+  }, [finance.savingsGoals, finance.savingsTransactions, range.start, range.end]);
 
   const periodSavingsBreakdown = useMemo(() => {
     const filtered = filterByDateRange(
